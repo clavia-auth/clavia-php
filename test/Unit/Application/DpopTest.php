@@ -63,6 +63,7 @@ use function preg_match;
 use function print_r;
 use function rtrim;
 use function sprintf;
+use function strlen;
 use function strpos;
 use function strtr;
 use function substr;
@@ -490,6 +491,36 @@ final class DpopTest extends TestCase
         );
     }
 
+    public function testAProofNamesItsUrlWithoutQueryOrFragmentAndAFreshJti(): void
+    {
+        $key = DpopKey::generate();
+        $now = $this->clock->now()->getTimestamp();
+        $seen = [];
+
+        $first = FakeProvider::checkProof(
+            $key->proof(RequestMethodInterface::METHOD_GET, FakeProvider::API . '?month=11#top', $now, 'at'),
+            RequestMethodInterface::METHOD_GET,
+            FakeProvider::API,
+            $now,
+            'at',
+            $seen,
+        );
+        $second = FakeProvider::checkProof(
+            $key->proof(RequestMethodInterface::METHOD_POST, FakeProvider::TOKEN, $now, null, 'n-1'),
+            RequestMethodInterface::METHOD_POST,
+            FakeProvider::TOKEN,
+            $now,
+            null,
+            $seen,
+        );
+
+        self::assertSame($key->thumbprint(), $first['jkt'] ?? null, var_export($first, true));
+        self::assertSame(FakeProvider::API, $first['claims']['htu'] ?? null);
+        self::assertSame($key->thumbprint(), $second['jkt'] ?? null, var_export($second, true));
+        self::assertSame('n-1', $second['claims']['nonce'] ?? null);
+        self::assertArrayNotHasKey('ath', $second['claims']);
+    }
+
     public function testNothingItLogsThrowsOrShowsCarriesTheKeyATokenOrAProof(): void
     {
         $this->provider->requireDpop = true;
@@ -571,7 +602,10 @@ final class DpopTest extends TestCase
 
         $answer = $this->authentication->send(
             $request,
-            $this->factory->createRequest(RequestMethodInterface::METHOD_POST, FakeProvider::API . '?month=11#top')
+            $this->factory->createRequest(
+                RequestMethodInterface::METHOD_POST,
+                'https://reader:pw@' . substr(FakeProvider::API, strlen('https://')) . '?month=11#top',
+            )
                 ->withHeader('Content-Type', 'application/json')
                 ->withBody($this->factory->createStream('{"month":"2026-11"}')),
         );
@@ -591,7 +625,7 @@ final class DpopTest extends TestCase
             $seen,
         );
         self::assertSame($tokens?->dpopKey?->thumbprint(), $checked['jkt'] ?? null, var_export($checked, true));
-        self::assertSame(FakeProvider::API, $checked['claims']['htu'] ?? null, 'no query, no fragment');
+        self::assertSame(FakeProvider::API, $checked['claims']['htu'] ?? null, 'no credentials, query or fragment');
         self::assertSame(self::hashOf($accessToken), $checked['claims']['ath'] ?? null);
         self::assertTrue(DpopProof::holds(
             $proof,

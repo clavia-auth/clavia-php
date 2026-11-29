@@ -477,8 +477,8 @@ final class Authentication
         DpopKey $key,
         #[SensitiveParameter] string $accessToken,
     ): ResponseInterface {
-        $uri = $call->getUri();
-        $url = (string) $uri->withUserInfo('')->withQuery('')->withFragment('');
+        // RFC 9449 §4.2: the target URI without query and fragment, and never with credentials in it.
+        $url = (string) $call->getUri()->withUserInfo('')->withQuery('')->withFragment('');
         $body = $call->getBody();
         if (!$body->isSeekable()) {
             // Read once: a retry sends it again.

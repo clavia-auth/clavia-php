@@ -66,6 +66,7 @@ use function urldecode;
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_SLASHES;
 use const PHP_QUERY_RFC3986;
+use const PHP_URL_HOST;
 use const PHP_URL_PATH;
 use const PHP_URL_QUERY;
 
@@ -372,7 +373,7 @@ final class FakeProvider implements ClientInterface
             throw new class ('The network is down.') extends RuntimeException implements ClientExceptionInterface {
             };
         }
-        if (str_starts_with($url, self::API)) {
+        if ($request->getUri()->getHost() === (string) parse_url(self::API, PHP_URL_HOST)) {
             return $this->api === null ? $this->json(['reports' => []]) : ($this->api)($request);
         }
 
