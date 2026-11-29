@@ -21,6 +21,7 @@ namespace Clavia\Sdk;
  * $status = match ($error->kind()) {
  *     ErrorKind::IssuerUnavailable => StatusCodeInterface::STATUS_SERVICE_UNAVAILABLE,
  *     ErrorKind::TokenRefused => StatusCodeInterface::STATUS_UNAUTHORIZED, // or $error->status()
+ *     ErrorKind::SignInRefused => StatusCodeInterface::STATUS_BAD_GATEWAY,  // or $error->status()
  * };
  * ```
  */
@@ -31,4 +32,7 @@ enum ErrorKind: string
 
     /** An API refused a request's credentials: {@see Api\TokenRefused}. */
     case TokenRefused = 'TokenRefused';
+
+    /** A sign-in did not complete: {@see Application\SignInRefused}. */
+    case SignInRefused = 'SignInRefused';
 }

@@ -32,6 +32,9 @@ use Throwable;
  *         ErrorKind::TokenRefused => $error instanceof TokenRefused
  *             ? $error->response($responses, $streams)
  *             : throw $error,
+ *         ErrorKind::SignInRefused => $responses->createResponse($error instanceof SignInRefused
+ *             ? $error->status()
+ *             : StatusCodeInterface::STATUS_BAD_GATEWAY),
  *     };
  * }
  * ```
