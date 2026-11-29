@@ -248,6 +248,26 @@ final class KeySetTest extends TestCase
         self::assertCount(1, $this->logger->lines);
     }
 
+    public function testKeysHeldThroughAnOutageAreUsedADayAtMost(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('a')]]),
+            $this->http->failure(),
+        );
+        $cache = new ArrayCache();
+        $this->keys($cache)->key('a');
+
+        // The issuer stays down: every minute a process tries again, and uses the keys it holds meanwhile.
+        for ($elapsed = 0; $elapsed < 86_400 - KeySet::REFETCH_SECONDS; $elapsed += KeySet::REFETCH_SECONDS) {
+            $this->clock->advance(KeySet::REFETCH_SECONDS);
+            self::assertSame('a', $this->keys($cache)->key('a')?->get('kid'));
+        }
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+
+        self::assertSame(IssuerProblem::Unreachable, $this->failure($this->keys($cache))->problem);
+    }
+
     public function testACacheEntryIsHeldToTheSameRules(): void
     {
         $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));

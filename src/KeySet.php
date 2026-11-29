@@ -32,8 +32,8 @@ use function is_string;
  * letting tokens naming made-up `kid`s send a request each to the issuer. A `kid` still missing after that is
  * refused: {@see KeySet::key()} returns null.
  *
- * When the issuer cannot be reached, the keys already held are used, and the issuer is not asked again for a
- * minute; with no key held at all, {@see IssuerUnavailable} is thrown.
+ * When the issuer cannot be reached, the keys already held are used, a day at most after they were fetched, and
+ * the issuer is not asked again for a minute; with no key held, {@see IssuerUnavailable} is thrown.
  *
  * Which algorithm a key may verify is the key's to say, never a token header's: the checks that verify a
  * signature hold to that.
@@ -55,7 +55,7 @@ final class KeySet
     /** The least time between two calls to the issuer for its keys, whatever `kid` is asked for. */
     public const int REFETCH_SECONDS = 60;
 
-    /** The longest a set is kept in the cache, to be used while the issuer cannot be reached. */
+    /** The longest a set is used after it was fetched, while the issuer cannot be reached. */
     private const int KEPT_SECONDS = 86_400;
 
     private const string CACHE = 'jwks';
@@ -84,7 +84,7 @@ final class KeySet
     public function key(string $kid): ?JWK
     {
         $now = $this->http->now();
-        $held = $this->held();
+        $held = $this->held($now);
         $fetched = false;
 
         if ($held === null || $held['keys'] === null || $now - $held['fetchedAt'] >= self::FRESH_SECONDS) {
@@ -128,8 +128,16 @@ final class KeySet
 
             return $held;
         } catch (IssuerUnavailable $error) {
+            // Keys held through an outage are kept for what is left of their day, never a day more: the attempt
+            // is remembered, not the keys renewed.
             $held = ['keys' => $held['keys'] ?? null, 'fetchedAt' => $held['fetchedAt'] ?? 0, 'attemptedAt' => $now];
-            $this->http->cache(self::CACHE, $held, self::KEPT_SECONDS);
+            $this->http->cache(
+                self::CACHE,
+                $held,
+                $held['keys'] === null
+                    ? self::REFETCH_SECONDS
+                    : self::KEPT_SECONDS - ($now - $held['fetchedAt']),
+            );
             if ($held['keys'] === null) {
                 throw $error;
             }
@@ -138,8 +146,13 @@ final class KeySet
         }
     }
 
-    /** @return array{keys: list<array<string, mixed>>|null, fetchedAt: int, attemptedAt: int}|null */
-    private function held(): ?array
+    /**
+     * What the cache holds, with no key older than {@see KeySet::KEPT_SECONDS} since it was fetched, whatever the
+     * cache's own TTL.
+     *
+     * @return array{keys: list<array<string, mixed>>|null, fetchedAt: int, attemptedAt: int}|null
+     */
+    private function held(int $now): ?array
     {
         /** @var mixed $held */
         $held = $this->http->cached(self::CACHE);
@@ -151,7 +164,7 @@ final class KeySet
         if (!is_int($fetchedAt) || !is_int($attemptedAt)) {
             return null;
         }
-        if ($held['keys'] === null) {
+        if ($held['keys'] === null || $now - $fetchedAt >= self::KEPT_SECONDS) {
             return ['keys' => null, 'fetchedAt' => $fetchedAt, 'attemptedAt' => $attemptedAt];
         }
         // Read again as from the issuer: what a shared cache holds is held to the same rules.
