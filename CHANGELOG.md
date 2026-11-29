@@ -5,6 +5,27 @@ All notable changes to this package are recorded here. It follows
 
 ## [Unreleased]
 
+### Added
+
+- The groundwork of `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). It isn't usable to sign
+  in yet; the flows arrive in the next releases.
+  - **The values:**
+    - `Session` (the person, their tokens, its times, and the application's own `data`, at most 4 KiB of JSON);
+    - `Person` and `TokenSet` (whose tokens no `var_dump()` shows);
+    - `SignInAttempt`;
+    - `ReturnTo`, a local path, refused rather than repaired, which closes an open redirect after sign-in.
+  - **`Handle`:** what the browser holds, 256 random bits in one canonical encoding. A store keeps the session
+    under its SHA-256 and never sees the handle.
+  - **`SessionKeys`:** records are sealed with AES-256-GCM, with what they are kept under as associated data. A
+    list of 32-byte keys rotates them: the first seals, all of them open. `SessionKeys::fromEnvironment()` reads
+    `CLAVIA_SESSION_KEY`, one key or several.
+  - **The ports `SessionStore` and `AttemptStore`:**
+    - `SessionStore::exclusively()` serialises a session's refresh, and refuses a nested call for the same key
+      rather than wait on itself;
+    - `InMemorySessionStore::forDevelopment()` and `InMemoryAttemptStore::forDevelopment()` serve development;
+    - `Testing\SessionStoreContract` and `Testing\AttemptStoreContract` are the PHPUnit tests an application's
+      own stores run.
+
 ## [0.1.0] - 2026-11-29
 
 Tested against Clavia 0.6.1, the oldest release it supports, and Clavia's `edge`. The first release: access token
