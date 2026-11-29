@@ -48,6 +48,7 @@
         "vimeo/psalm": "^6.13"
     },
     "suggest": {
+        "ext-redis": "For RedisReplayCache, the replay cache to share between an API's processes",
         "ext-sodium": "For EdDSA (Ed25519) signatures",
         "guzzlehttp/guzzle": "A PSR-18 client whose sendRequest() follows no redirect, as the SDK requires",
         "nyholm/psr7": "A PSR-7 and PSR-17 implementation"
@@ -74,9 +75,11 @@
         "cs-check": "phpcs",
         "cs-fix": "phpcbf",
         "static-analysis": "psalm --no-progress",
-        "test": "phpunit --colors=always"
+        "test": "phpunit --colors=always",
+        "test-redis": "phpunit --colors=always --testsuite Redis"
     },
     "scripts-descriptions": {
-        "check": "Everything a change must pass: coding standard, static analysis, tests."
+        "check": "Everything a change must pass: coding standard, static analysis, tests.",
+        "test-redis": "The Redis adapters against a real Redis at CLAVIA_TEST_REDIS (host:port)."
     }
 }

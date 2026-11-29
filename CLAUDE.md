@@ -12,8 +12,8 @@ JavaScript counterparts are [core](https://github.com/clavia-auth/clavia-js-core
 **Status: the core and `Clavia\Sdk\Api`.** The SDKs are designed in clavia#224 (`docs/design/sdks.md` in
 clavia). This repository holds slices 9 to 11: the core and `Clavia\Sdk\Api` (#1, cut into #4 to #8),
 `Clavia\Sdk\Application` (#2) and `Clavia\Sdk\Management` (#3). Here so far: the package and its toolchain (#4),
-the core's issuer, discovery, keys and errors (#5), and the API's token checks (#6); the rest follows in its own
-slices.
+the core's issuer, discovery, keys and errors (#5), the API's token checks (#6) and their DPoP binding (#7); the
+rest follows in its own slices.
 
 ## Working agreements
 
@@ -45,7 +45,11 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   no service; its fakes (a scripted PSR-18 client, a clock, caches, a logger) are in `test/Unit/Fake`.
 - The core is `Clavia\Sdk\` itself: `Issuer`, `Discovery`, `KeySet`, and the errors (`ClaviaError`, `ErrorKind`).
   `src/Internal` is the SDK's own (`@psalm-internal Clavia\Sdk`), not public surface: every call to the issuer goes
-  through `Internal\IssuerHttp`, every signed token the SDK reads through `Internal\Jws`.
+  through `Internal\IssuerHttp`, every signed token the SDK reads through `Internal\Jws`, every DPoP proof through
+  `Internal\DpopProof`.
+- `src/Redis` holds the adapters on `ext-redis`; `src/Testing` the contracts published for an application's own
+  adapters (`ReplayCacheContract`), which the SDK's own run too. `test/Redis` runs them against a real Redis at
+  `CLAVIA_TEST_REDIS` (`composer test-redis`; CI starts a Redis service): `composer check` needs no service.
 - `src/Api` is `Clavia\Sdk\Api`: `Verifier`, `RequireAccessToken`, `ProtectedResourceMetadata`, `TokenRefused`; its
   tests are in `test/Unit/Api`, with `Tokens`, which signs tokens with keys the tests hold.
 - `.docheader` is the header every PHP file starts with (`test/Unit/LicenseHeaderTest.php`, over `src`, `test`

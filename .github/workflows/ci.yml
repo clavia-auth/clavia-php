@@ -17,6 +17,14 @@ jobs:
     name: PHP ${{ matrix.php }}, ${{ matrix.dependencies }} dependencies
     runs-on: ubuntu-latest
 
+    # The Redis adapters are tested against a real Redis (the Redis suite).
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +38,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
+          extensions: redis
           tools: composer:v2
 
       - name: Install the dependencies
@@ -52,3 +61,8 @@ jobs:
       - name: Tests
         if: matrix.dependencies == 'lowest'
         run: composer test
+
+      - name: The Redis adapters against Redis
+        env:
+          CLAVIA_TEST_REDIS: 127.0.0.1:6379
+        run: composer test-redis

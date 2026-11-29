@@ -17,6 +17,7 @@ use Clavia\Sdk\Api\RequireAccessToken;
 use Clavia\Sdk\Api\Requirements;
 use Clavia\Sdk\Api\Verifier;
 use Clavia\Sdk\Discovery;
+use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\Issuer;
 use Clavia\Sdk\Test\Unit\Fake\FakeClock;
 use Clavia\Sdk\Test\Unit\Fake\FakeHttpClient;
@@ -63,7 +64,12 @@ final class RequireAccessTokenTest extends TestCase
             $this->factory,
             clock: $this->clock,
         );
-        $this->verifier = new Verifier($discovery, Tokens::AUDIENCE, 'https://reports.example.com');
+        $this->verifier = new Verifier(
+            $discovery,
+            Tokens::AUDIENCE,
+            'https://reports.example.com',
+            InMemoryReplayCache::forDevelopment($this->clock),
+        );
     }
 
     public function testAGoodTokenReachesTheHandlerAsAnAttribute(): void
@@ -107,7 +113,9 @@ final class RequireAccessTokenTest extends TestCase
 
         self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $response->getStatusCode());
         self::assertSame(
-            'Bearer resource_metadata="https://reports.example.com/.well-known/oauth-protected-resource"',
+            'Bearer resource_metadata="https://reports.example.com/.well-known/oauth-protected-resource", '
+            . 'DPoP algs="ES256 EdDSA RS256", '
+            . 'resource_metadata="https://reports.example.com/.well-known/oauth-protected-resource"',
             $response->getHeaderLine('WWW-Authenticate'),
         );
         self::assertSame([], $this->handled);
@@ -131,6 +139,7 @@ final class RequireAccessTokenTest extends TestCase
             'authorization_servers' => ['https://auth.example.com'],
             'scopes_supported' => ['read:reports', 'export:reports'],
             'bearer_methods_supported' => ['header'],
+            'dpop_signing_alg_values_supported' => ['ES256', 'EdDSA', 'RS256'],
         ], json_decode((string) $response->getBody(), true, 8, JSON_THROW_ON_ERROR));
     }
 
@@ -144,6 +153,7 @@ final class RequireAccessTokenTest extends TestCase
             'resource' => 'https://reports.example.com',
             'authorization_servers' => ['https://auth.example.com'],
             'bearer_methods_supported' => ['header'],
+            'dpop_signing_alg_values_supported' => ['ES256', 'EdDSA', 'RS256'],
         ], json_decode((string) $response->getBody(), true, 8, JSON_THROW_ON_ERROR));
     }
 

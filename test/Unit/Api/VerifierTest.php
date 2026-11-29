@@ -19,9 +19,11 @@ use Clavia\Sdk\Api\TokenRefused;
 use Clavia\Sdk\Api\Verifier;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\ErrorKind;
+use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\Issuer;
 use Clavia\Sdk\IssuerProblem;
 use Clavia\Sdk\IssuerUnavailable;
+use Clavia\Sdk\ReplayCache;
 use Clavia\Sdk\Test\Unit\Fake\FakeClock;
 use Clavia\Sdk\Test\Unit\Fake\FakeHttpClient;
 use Clavia\Sdk\Test\Unit\Fake\RecordingLogger;
@@ -49,6 +51,7 @@ final class VerifierTest extends TestCase
     private Psr17Factory $factory;
     private Tokens $tokens;
     private int $now;
+    private ReplayCache $replays;
 
     #[Override]
     protected function setUp(): void
@@ -59,6 +62,7 @@ final class VerifierTest extends TestCase
         $this->factory = new Psr17Factory();
         $this->tokens = Tokens::keys();
         $this->now = $this->clock->now()->getTimestamp();
+        $this->replays = InMemoryReplayCache::forDevelopment($this->clock);
         $this->http->answer(
             self::WELL_KNOWN,
             $this->http->json(['issuer' => Tokens::ISSUER, 'jwks_uri' => self::JWKS]),
@@ -124,7 +128,11 @@ final class VerifierTest extends TestCase
 
         self::assertSame(TokenRefusal::Missing, $refused->reason);
         self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $refused->status());
-        self::assertSame('Bearer resource_metadata="' . self::METADATA . '"', $refused->challenge());
+        self::assertSame(
+            'Bearer resource_metadata="' . self::METADATA . '", '
+            . 'DPoP algs="ES256 EdDSA RS256", resource_metadata="' . self::METADATA . '"',
+            $refused->challenge(),
+        );
         $response = $refused->response($this->factory, $this->factory);
         self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $response->getStatusCode());
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
@@ -135,7 +143,6 @@ final class VerifierTest extends TestCase
     public static function otherSchemes(): iterable
     {
         yield 'Basic' => ['Basic cmVwb3J0czpzZWNyZXQ='];
-        yield 'DPoP, until its proofs are checked' => ['DPoP eyJhbGciOiJFUzI1NiJ9.e30.c2ln'];
         yield 'a word' => ['Bearertoken'];
     }
 
@@ -240,9 +247,6 @@ final class VerifierTest extends TestCase
         ];
         yield 'no client_id' => [
             static fn (Tokens $t, int $now): string => $t->sign(Tokens::claims($now, ['client_id' => null])),
-        ];
-        yield 'bound to a key, presented as a bearer token' => [
-            static fn (Tokens $t, int $now): string => $t->sign(Tokens::claims($now, ['cnf' => ['jkt' => 'abc']])),
         ];
         yield 'an opaque token, with no introspection' => [static fn (Tokens $t, int $now): string => 'opaque-token'];
         yield 'a JWT whose signature is cut' => [
@@ -429,7 +433,12 @@ final class VerifierTest extends TestCase
 
     public function testTheResourceIsTheAudienceOnTheApisOrigin(): void
     {
-        $verifier = new Verifier($this->discovery(), 'https://reports.example.com/v2/', 'https://reports.example.com');
+        $verifier = new Verifier(
+            $this->discovery(),
+            'https://reports.example.com/v2/',
+            'https://reports.example.com',
+            $this->replays,
+        );
 
         self::assertSame('https://reports.example.com/v2/', $verifier->resource());
         self::assertSame(
@@ -440,16 +449,26 @@ final class VerifierTest extends TestCase
 
     public function testAnAudienceThatIsNotTheApisUrlLeavesTheResourceToTheUrl(): void
     {
-        $verifier = new Verifier($this->discovery(), 'urn:reports', 'https://api.example.com/reports');
+        $verifier = new Verifier($this->discovery(), 'urn:reports', 'https://api.example.com/reports', $this->replays);
 
         self::assertSame('https://api.example.com/reports', $verifier->resource());
         self::assertSame(
             'https://api.example.com/.well-known/oauth-protected-resource/reports',
             $verifier->metadataUrl(),
         );
-        $foreign = new Verifier($this->discovery(), 'https://evil.example.com', 'https://api.example.com/reports');
+        $foreign = new Verifier(
+            $this->discovery(),
+            'https://evil.example.com',
+            'https://api.example.com/reports',
+            $this->replays,
+        );
         self::assertSame('https://api.example.com/reports', $foreign->resource());
-        $quoted = new Verifier($this->discovery(), 'https://api.example.com/a"b', 'https://api.example.com/reports');
+        $quoted = new Verifier(
+            $this->discovery(),
+            'https://api.example.com/a"b',
+            'https://api.example.com/reports',
+            $this->replays,
+        );
         self::assertSame('https://api.example.com/reports', $quoted->resource());
     }
 
@@ -470,7 +489,7 @@ final class VerifierTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        new Verifier($this->discovery(), $audience, $url, leeway: $leeway);
+        new Verifier($this->discovery(), $audience, $url, $this->replays, leeway: $leeway);
     }
 
     private function discovery(): Discovery
@@ -487,7 +506,13 @@ final class VerifierTest extends TestCase
 
     private function verifier(int $leeway = Verifier::DEFAULT_LEEWAY): Verifier
     {
-        return new Verifier($this->discovery(), Tokens::AUDIENCE, 'https://reports.example.com', leeway: $leeway);
+        return new Verifier(
+            $this->discovery(),
+            Tokens::AUDIENCE,
+            'https://reports.example.com',
+            $this->replays,
+            leeway: $leeway,
+        );
     }
 
     private function request(string $token, string $scheme = 'Bearer'): ServerRequestInterface

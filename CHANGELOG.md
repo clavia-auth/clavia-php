@@ -28,13 +28,24 @@ All notable changes to this package are recorded here. It follows
 - `Clavia\Sdk\Api\TokenRefused`, each refusal with its `TokenRefusal`, rendering its own response: the status,
   `WWW-Authenticate` with `error`, `scope`, `acr_values`, `max_age` and `resource_metadata`, and `no-store`.
 - `Clavia\Sdk\Api\ProtectedResourceMetadata`, a PSR-15 handler for `/.well-known/oauth-protected-resource`
-  (RFC 9728).
+  (RFC 9728), naming the DPoP algorithms accepted.
+- The DPoP binding (RFC 9449 §7): `Authorization: DPoP` with exactly one `DPoP` proof, checked as Clavia checks its
+  own: `typ` `dpop+jwt`, ES256, EdDSA or RS256 (2048 bits or more) with a key of that type and no private member,
+  never PS256; `htm`; `htu` the API's configured URL with the request's path, normalised, never from `Host`; `iat`
+  at most 60 seconds old and 5 ahead; `ath`; the key's thumbprint the token's `cnf.jkt` (or the introspection's).
+  A bound token sent as `Bearer`, or an unbound one as `DPoP`, is `invalid_token`; a bad proof is
+  `invalid_dpop_proof`; both challenge with `DPoP` and its `algs`. No credentials challenge both schemes.
+- `Clavia\Sdk\ReplayCache`, the port each proof's `jti` is claimed in once per key, with
+  `Redis\RedisReplayCache` (`ext-redis`, `SET NX EX`), `InMemoryReplayCache::forDevelopment()`, and
+  `Testing\ReplayCacheContract`, the PHPUnit tests an application's own cache runs. A cache that cannot answer
+  refuses the request (`503`).
 - Dependencies: the PSR-7, PSR-15, PSR-16, PSR-17, PSR-18, PSR-20 and PSR-3 interfaces, `fig/http-message-util`,
   `web-token/jwt-library` (4.1.11 and later: older releases carry security advisories) for JWKs and signatures,
   and `ext-openssl`.
 
 ### Changed
 
+- `Api\Verifier` takes a `ReplayCache` after the API's URL: any client registered for DPoP gets bound tokens.
 - `Discovery` takes a PSR-17 stream factory after the request factory: the SDK posts forms to the issuer
   (introspection, and later the token endpoint). Pass the same factory twice when it is both, as most are.
 

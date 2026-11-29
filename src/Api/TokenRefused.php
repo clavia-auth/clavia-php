@@ -28,8 +28,9 @@ use const JSON_THROW_ON_ERROR;
 
 /**
  * An API refused a request's credentials (clavia's `docs/design/sdks.md` §5.6). {@see TokenRefused::response()} is
- * the answer to send: its status, its `WWW-Authenticate` challenge (RFC 6750 §3: `error`, `scope`, `acr_values`,
- * `max_age` and `resource_metadata` as they apply, RFC 9470 §3 and RFC 9728 §5.1) and `Cache-Control: no-store`.
+ * the answer to send: its status, its `WWW-Authenticate` challenge (`Bearer`, RFC 6750 §3, or `DPoP` with the `algs`
+ * it accepts, RFC 9449 §7.1, or both; `error`, `scope`, `acr_values`, `max_age` and `resource_metadata` as they
+ * apply, RFC 9470 §3 and RFC 9728 §5.1) and `Cache-Control: no-store`.
  * It never carries the token, and neither does its message.
  *
  * Example:
@@ -45,17 +46,21 @@ use const JSON_THROW_ON_ERROR;
 final class TokenRefused extends RuntimeException implements ClaviaError
 {
     /**
+     * @param ChallengeScheme $scheme the scheme to challenge with
      * @param string $resourceMetadata where the API's metadata is (RFC 9728 §3)
      * @param list<string> $scopes for `insufficient_scope`: the scopes the route requires
      * @param list<string> $acrValues for `insufficient_user_authentication`: the `acr` values the route accepts
      * @param int|null $maxAge for `insufficient_user_authentication`: how recent the sign-in must be, in seconds
+     * @param list<string> $algs the DPoP proof algorithms accepted, for a `DPoP` challenge
      */
     public function __construct(
         public readonly TokenRefusal $reason,
+        public readonly ChallengeScheme $scheme,
         public readonly string $resourceMetadata,
         public readonly array $scopes = [],
         public readonly array $acrValues = [],
         public readonly ?int $maxAge = null,
+        public readonly array $algs = [],
         ?Throwable $previous = null,
     ) {
         parent::__construct(sprintf('The request\'s credentials were refused: %s.', $reason->value), 0, $previous);
@@ -79,6 +84,16 @@ final class TokenRefused extends RuntimeException implements ClaviaError
         if ($this->reason === TokenRefusal::Unavailable) {
             return null;
         }
+
+        return match ($this->scheme) {
+            ChallengeScheme::Bearer => $this->challengeFor('Bearer'),
+            ChallengeScheme::DPoP => $this->challengeFor('DPoP'),
+            ChallengeScheme::Both => $this->challengeFor('Bearer') . ', ' . $this->challengeFor('DPoP'),
+        };
+    }
+
+    private function challengeFor(string $scheme): string
+    {
         $params = [];
         $error = $this->reason->error();
         if ($error !== null) {
@@ -95,9 +110,12 @@ final class TokenRefused extends RuntimeException implements ClaviaError
                 $params[] = sprintf('max_age=%d', $this->maxAge);
             }
         }
+        if ($scheme === 'DPoP' && $this->algs !== []) {
+            $params[] = sprintf('algs="%s"', implode(' ', $this->algs));
+        }
         $params[] = sprintf('resource_metadata="%s"', $this->resourceMetadata);
 
-        return 'Bearer ' . implode(', ', $params);
+        return $scheme . ' ' . implode(', ', $params);
     }
 
     /** The answer to send: no body for missing credentials or an outage, `{"error": …}` otherwise. */

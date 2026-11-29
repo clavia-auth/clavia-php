@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Clavia\Sdk\Api;
 
+use Clavia\Sdk\Internal\DpopProof;
 use Fig\Http\Message\RequestMethodInterface;
 use Fig\Http\Message\StatusCodeInterface;
 use InvalidArgumentException;
@@ -31,7 +32,8 @@ use const JSON_UNESCAPED_SLASHES;
 /**
  * A PSR-15 handler for the API's metadata (RFC 9728 §3), to route at the path of {@see Verifier::metadataUrl()}
  * (`/.well-known/oauth-protected-resource`, before the resource's path): the resource, the issuer that serves its
- * tokens, the scopes it knows, and the `Authorization` header as the only way to send a token. A client reads it
+ * tokens, the scopes it knows, the `Authorization` header as the only way to send a token, and the algorithms its
+ * DPoP proofs may use. A client reads it
  * from the `resource_metadata` of a challenge (§5.1) to find where to get a token.
  *
  * Example:
@@ -69,6 +71,7 @@ final readonly class ProtectedResourceMetadata implements RequestHandlerInterfac
             $document['scopes_supported'] = $scopesSupported;
         }
         $document['bearer_methods_supported'] = ['header'];
+        $document['dpop_signing_alg_values_supported'] = DpopProof::ALGORITHMS;
         $this->document = json_encode($document, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
     }
 

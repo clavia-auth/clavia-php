@@ -14,15 +14,21 @@ namespace Clavia\Sdk\Test\Unit\Api;
 use Jose\Component\Core\AlgorithmManager;
 use Jose\Component\Core\JWK;
 use Jose\Component\KeyManagement\JWKFactory;
+use Jose\Component\Signature\Algorithm\EdDSA;
 use Jose\Component\Signature\Algorithm\ES256;
+use Jose\Component\Signature\Algorithm\ES384;
 use Jose\Component\Signature\Algorithm\HS256;
 use Jose\Component\Signature\Algorithm\PS256;
 use Jose\Component\Signature\Algorithm\RS256;
 use Jose\Component\Signature\JWSBuilder;
 use Jose\Component\Signature\Serializer\CompactSerializer;
 
+use function array_filter;
 use function base64_encode;
+use function bin2hex;
+use function hash;
 use function json_encode;
+use function random_bytes;
 use function rtrim;
 use function strtr;
 
@@ -31,7 +37,9 @@ use const JSON_UNESCAPED_SLASHES;
 
 /**
  * Keys the tests hold, and access tokens signed with them: the issuer's (an EC key `ec`, an RSA key `rsa`, both
- * published in its JWK set) and an attacker's (`foreign`, published nowhere).
+ * published in its JWK set) and an attacker's (`foreign`, published nowhere). And a client's DPoP keys, with the
+ * proofs they make: P-256 (`client`), Ed25519 (`edClient`), RSA 2048 (`rsaClient`), RSA 1024 (`weakClient`), a
+ * shared secret (`secretClient`) and P-384 (`p384Client`).
  */
 final class Tokens
 {
@@ -40,8 +48,17 @@ final class Tokens
 
     private static ?self $instance = null;
 
-    private function __construct(public readonly JWK $ec, public readonly JWK $rsa, public readonly JWK $foreign)
-    {
+    private function __construct(
+        public readonly JWK $ec,
+        public readonly JWK $rsa,
+        public readonly JWK $foreign,
+        public readonly JWK $client,
+        public readonly JWK $edClient,
+        public readonly JWK $rsaClient,
+        public readonly JWK $weakClient,
+        public readonly JWK $secretClient,
+        public readonly JWK $p384Client,
+    ) {
     }
 
     /** One set of keys for every test: an RSA key is slow to make. */
@@ -51,6 +68,12 @@ final class Tokens
             JWKFactory::createECKey('P-256', ['kid' => 'ec', 'alg' => 'ES256', 'use' => 'sig']),
             JWKFactory::createRSAKey(2048, ['kid' => 'rsa', 'alg' => 'RS256', 'use' => 'sig']),
             JWKFactory::createECKey('P-256', ['kid' => 'foreign', 'alg' => 'ES256', 'use' => 'sig']),
+            JWKFactory::createECKey('P-256'),
+            JWKFactory::createOKPKey('Ed25519'),
+            JWKFactory::createRSAKey(2048),
+            JWKFactory::createRSAKey(1024),
+            JWKFactory::createOctKey(256),
+            JWKFactory::createECKey('P-384'),
         );
     }
 
@@ -70,7 +93,7 @@ final class Tokens
     }
 
     /**
-     * The claims of a good access token at \$now, with \$claims over them.
+     * The claims of a good access token at now, with the claims over them.
      *
      * @param array<string, mixed> $claims
      * @return array<string, mixed>
@@ -92,7 +115,8 @@ final class Tokens
     }
 
     /**
-     * \$claims signed by \$key with \$alg, under a header of `typ` `at+jwt` and the key's `kid`, with \$header over it.
+     * The claims signed by the key with the algorithm, under a header of `typ` `at+jwt` and the key's `kid`, with
+     * the header given over it.
      *
      * @param array<string, mixed> $claims
      * @param array<string, mixed> $header
@@ -110,6 +134,55 @@ final class Tokens
             ->create()
             ->withPayload(json_encode($claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES))
             ->addSignature($key, $header + ['alg' => $alg, 'typ' => 'at+jwt', 'kid' => $key->get('kid')])
+            ->build();
+
+        return (new CompactSerializer())->serialize($jws, 0);
+    }
+
+    /** The RFC 7638 thumbprint of the key's public part: the `cnf.jkt` a token bound to it carries. */
+    public static function jkt(JWK $key): string
+    {
+        return $key->toPublic()->thumbprint('sha256');
+    }
+
+    /**
+     * A DPoP proof by the key for the access token, on GET https://reports.example.com/reports at now, with the claims
+     * and the header over what a good one holds.
+     *
+     * @param array<string, mixed> $claims
+     * @param array<string, mixed> $header
+     */
+    public function proof(
+        string $accessToken,
+        int $now,
+        ?JWK $key = null,
+        string $alg = 'ES256',
+        array $claims = [],
+        array $header = [],
+    ): string {
+        $key ??= $this->client;
+        $algorithm = match ($alg) {
+            'RS256' => new RS256(),
+            'PS256' => new PS256(),
+            'EdDSA' => new EdDSA(),
+            'HS256' => new HS256(),
+            'ES384' => new ES384(),
+            default => new ES256(),
+        };
+        $claims += [
+            'jti' => bin2hex(random_bytes(12)),
+            'htm' => 'GET',
+            'htu' => 'https://reports.example.com/reports',
+            'iat' => $now,
+            'ath' => rtrim(strtr(base64_encode(hash('sha256', $accessToken, true)), '+/', '-_'), '='),
+        ];
+        $jws = (new JWSBuilder(new AlgorithmManager([$algorithm])))
+            ->create()
+            ->withPayload(json_encode(
+                array_filter($claims, static fn (mixed $value): bool => $value !== null),
+                JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES,
+            ))
+            ->addSignature($key, $header + ['alg' => $alg, 'typ' => 'dpop+jwt', 'jwk' => $key->toPublic()->all()])
             ->build();
 
         return (new CompactSerializer())->serialize($jws, 0);

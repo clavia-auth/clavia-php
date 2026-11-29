@@ -12,10 +12,16 @@
          displayDetailsOnTestsThatTriggerDeprecations="true"
          displayDetailsOnTestsThatTriggerWarnings="true"
          displayDetailsOnSkippedTests="true"
-         beStrictAboutOutputDuringTests="true">
+         beStrictAboutOutputDuringTests="true"
+         defaultTestSuite="Unit">
     <testsuites>
+        <!-- Everywhere, with no network and no service: what composer check runs. -->
         <testsuite name="Unit">
             <directory>test/Unit</directory>
+        </testsuite>
+        <!-- Against a real Redis at CLAVIA_TEST_REDIS (host:port): composer test-redis, run by CI. -->
+        <testsuite name="Redis">
+            <directory>test/Redis</directory>
         </testsuite>
     </testsuites>
     <source>

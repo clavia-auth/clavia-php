@@ -68,11 +68,13 @@ use Clavia\Sdk\Api\ProtectedResourceMetadata;
 use Clavia\Sdk\Api\RequireAccessToken;
 use Clavia\Sdk\Api\Requirements;
 use Clavia\Sdk\Api\Verifier;
+use Clavia\Sdk\Redis\RedisReplayCache;
 
 $verifier = new Verifier(
     $discovery,
     audience: 'https://reports.example.com',       // the API's identifier at Clavia
-    url: 'https://reports.example.com',            // its public URL
+    url: 'https://reports.example.com',            // its public URL: what a DPoP proof must name
+    replayCache: new RedisReplayCache($redis),     // each DPoP proof accepted once, across processes
     introspection: Introspection::asClient('reports-api', $secret),   // for opaque tokens; optional
 );
 
@@ -91,13 +93,20 @@ $token = $request->getAttribute(AccessToken::class);   // $token->sub, $token->s
 $metadata = new ProtectedResourceMetadata($verifier, ['read:reports', 'export:reports'], $psr17Factory, $psr17Factory);
 ```
 
-A token is read from the `Authorization: Bearer` header only. A JWT is verified with the issuer's key and that
-key's own algorithm, never the one its header names; its issuer, its audience (before any scope) and its expiry are
-checked. Any other token goes to the issuer's introspection endpoint, and the answer is kept only when you ask
-(`cachedFor()`, at most a minute). A refusal answers with its status and its `WWW-Authenticate` challenge:
-`insufficient_scope` (`403`) names the scopes, and `insufficient_user_authentication` (`401`, RFC 9470) names the
-`acr_values` or `max_age` the client must come back with. Outside the middleware, `$verifier->verify($request,
-$requirements)` returns the `AccessToken` or throws a `TokenRefused`, whose `response()` is the answer to send.
+A token is read from the `Authorization` header only, as `Bearer` or `DPoP`. A token bound to a key (`cnf.jkt`)
+needs `DPoP` and a proof in exactly one `DPoP` header, checked as Clavia checks its own (RFC 9449 §4.3, §7):
+ES256, EdDSA or RS256; the request's method; the API's configured URL with the request's path, never the `Host`
+header; made at most a minute ago; the token's hash; the key the token is bound to; and its `jti` once, in the
+replay cache. `RedisReplayCache` needs `ext-redis`; `InMemoryReplayCache::forDevelopment()` is for a single
+development process. An application's own cache passes `Clavia\Sdk\Testing\ReplayCacheContract`.
+
+A JWT is verified with the issuer's key and that key's own algorithm, never the one its header names; its issuer,
+its audience (before any scope) and its expiry are checked. Any other token goes to the issuer's introspection
+endpoint, and the answer is kept only when you ask (`cachedFor()`, at most a minute). A refusal answers with its
+status and its `WWW-Authenticate` challenge: `insufficient_scope` (`403`) names the scopes, and
+`insufficient_user_authentication` (`401`, RFC 9470) names the `acr_values` or `max_age` the client must come back
+with. Outside the middleware, `$verifier->verify($request, $requirements)` returns the `AccessToken` or throws a
+`TokenRefused`, whose `response()` is the answer to send.
 
 ## The other SDKs
 
