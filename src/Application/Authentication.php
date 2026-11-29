@@ -21,6 +21,7 @@ use Clavia\Sdk\Internal\Jws;
 use Clavia\Sdk\Internal\Sealing;
 use Clavia\Sdk\IssuerProblem;
 use Clavia\Sdk\IssuerUnavailable;
+use Clavia\Sdk\ReplayCache;
 use Closure;
 use Fig\Http\Message\StatusCodeInterface;
 use InvalidArgumentException;
@@ -34,6 +35,7 @@ use RuntimeException;
 use SensitiveParameter;
 
 use function array_is_list;
+use function abs;
 use function array_key_exists;
 use function base64_encode;
 use function count;
@@ -46,8 +48,10 @@ use function in_array;
 use function is_array;
 use function is_int;
 use function is_string;
+use function json_encode;
 use function max;
 use function min;
+use function preg_match;
 use function random_bytes;
 use function str_contains;
 use function strtolower;
@@ -55,6 +59,7 @@ use function trim;
 use function urldecode;
 use function urlencode;
 
+use const JSON_THROW_ON_ERROR;
 use const PHP_QUERY_RFC3986;
 
 /**
@@ -84,6 +89,16 @@ use const PHP_QUERY_RFC3986;
  * application's own pages: the session ends here, its refresh token is given back, and the browser goes to the
  * issuer to end its session there too. There is no `GET` sign-out: an image tag on any site could fire one.
  *
+ * Sessions also end from the issuer (§5.4, §5.5):
+ *
+ * - {@see Authentication::backChannelLogout()} serves `POST {base}/backchannel-logout`, where the issuer posts a
+ *   logout token whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning): every session
+ *   of its `sid` ends here too, or of its `sub` when it names no `sid`. Register `{appUrl}{base}/backchannel-logout`
+ *   as the client's back-channel logout URI.
+ * - A step-up: an API that asks for a stronger sign-in answers with a challenge {@see StepUpRequired::fromResponse()}
+ *   reads; its {@see StepUpRequired::signInPath()} starts a sign-in with `acr_values` and `max_age`, and the session
+ *   it makes replaces the one the browser had.
+ *
  * {@see Routes} serves them under `base`. Two hooks shape a sign-in:
  *
  * - `onSignedIn(Person $person, array $claims)`, called once a person has signed in and before the session is made,
@@ -107,6 +122,7 @@ use const PHP_QUERY_RFC3986;
  *     $discovery,
  *     new RedisSessionStore($redis),
  *     new RedisAttemptStore($redis),
+ *     new RedisReplayCache($redis),
  *     $factory,
  *     $factory,
  *     onSignedIn: static fn (Person $person, array $claims): ?array => $person->emailVerified === true
@@ -137,6 +153,12 @@ final class Authentication
     /** How often, at most, when a session was last seen is written back, in seconds. */
     public const int TOUCH_INTERVAL = 60;
 
+    /** How far a logout token's `iat` may be from now, either way, in seconds (§7). */
+    public const int LOGOUT_TOKEN_WINDOW = 300;
+
+    /** The event a logout token carries (OpenID Connect Back-Channel Logout 1.0 §2.4). */
+    public const string BACK_CHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+
     private const string AUTHORIZATION = 'authorization_endpoint';
     private const string PUSHED = 'pushed_authorization_request_endpoint';
     private const string TOKEN = 'token_endpoint';
@@ -165,6 +187,7 @@ final class Authentication
         private readonly Discovery $discovery,
         private readonly SessionStore $sessions,
         private readonly AttemptStore $attempts,
+        private readonly ReplayCache $replays,
         private readonly ResponseFactoryInterface $responses,
         private readonly StreamFactoryInterface $streams,
         ?callable $onSignedIn = null,
@@ -188,18 +211,36 @@ final class Authentication
      * `GET {base}/sign-in?return_to=/path`: a state, a nonce and a PKCE verifier are made, the attempt is kept for
      * ten minutes and the browser bound to it by `__Host-clavia_tx`, and it is sent (`303`) to the authorization
      * endpoint, with `client_id` and `request_uri` alone when the request was pushed (RFC 9126).
+     *
+     * A step-up adds `acr_values` and `max_age` ({@see StepUpRequired::signInPath()}, RFC 9470 §4). `acr_values` is
+     * sent only when discovery's `acr_values_supported` lists every value, and dropped otherwise (§5.1, step 1).
+     * `max_age` is OpenID Connect Core's own (§3.1.2.1), which every provider takes and no metadata advertises: it is
+     * sent as asked, a number of seconds, and the ID token's `auth_time` must then be that recent. Another `max_age`
+     * is refused (`400`).
      */
     public function beginSignIn(ServerRequestInterface $request): ResponseInterface
     {
-        $path = self::query($request)['return_to'][0] ?? null;
+        $query = self::query($request);
+        $path = $query['return_to'][0] ?? null;
         try {
             $returnTo = $path === null ? ReturnTo::root() : ReturnTo::fromPath($path);
         } catch (InvalidArgumentException) {
             return $this->page(StatusCodeInterface::STATUS_BAD_REQUEST, 'return_to is not a local path.');
         }
+        $maxAge = $query['max_age'][0] ?? null;
+        if ($maxAge !== null && preg_match('/^\d{1,9}$/D', $maxAge) !== 1) {
+            return $this->page(StatusCodeInterface::STATUS_BAD_REQUEST, 'max_age is a number of seconds.');
+        }
 
         try {
-            $attempt = SignInAttempt::begin(self::random(), self::random(), self::random(), $returnTo);
+            $attempt = SignInAttempt::begin(
+                self::random(),
+                self::random(),
+                self::random(),
+                $returnTo,
+                $this->advertised($query['acr_values'][0] ?? null),
+                $maxAge === null ? null : (int) $maxAge,
+            );
             $location = $this->authorizationUrl($attempt);
             $this->attempts->put(
                 Sealing::sealAttempt($this->settings->sessionKeys, $attempt),
@@ -220,6 +261,9 @@ final class Authentication
      * and userinfo checked, the session made behind a new handle in `__Host-clavia_session`, and the browser sent
      * (`303`) to its return path. A refusal answers the sign-in-failed page. The attempt cookie goes, whatever
      * happens.
+     *
+     * The session the browser had, if any, ends once the new one is made: a step-up, or a second sign-in, replaces
+     * it (§5.5).
      */
     public function completeSignIn(ServerRequestInterface $request): ResponseInterface
     {
@@ -246,6 +290,11 @@ final class Authentication
                 $this->settings->idleLifetime,
                 SessionIndex::of($session->sid, $person->sub),
             );
+            // A step-up, or a second sign-in: the new session replaces the one this browser had (§5.5).
+            $previous = Handle::fromCookie($this->readCookie($request, $this->sessionCookie()));
+            if ($previous !== null) {
+                $this->sessions->destroy($previous->digest());
+            }
         } catch (SignInRefused $refused) {
             return $this->failed($refused, $request, [$clear]);
         }
@@ -389,6 +438,52 @@ final class Authentication
             'post_logout_redirect_uri' => $signedOut,
             'state' => self::random(),
         ]), [$clear]);
+    }
+
+    /**
+     * `POST {base}/backchannel-logout` (OpenID Connect Back-Channel Logout 1.0, §5.4): the issuer posts a logout
+     * token, `application/x-www-form-urlencoded`, as one `logout_token`. The token is checked as Back-Channel Logout
+     * §2.6 says (§7): `typ` `logout+jwt` when it has one; signed by the issuer's key named by `kid`, with that key's
+     * own algorithm; `iss` the issuer; `aud` this client; `iat` within five minutes of now, either way, and `exp`, when
+     * it has one, to come; the back-channel logout event; a `sid` or a `sub`; no `nonce`; and a `jti`, claimed once
+     * in the {@see ReplayCache} after every other check, so a forged token spends nothing.
+     *
+     * Then every session of its `sid` ends, or of its `sub` when it names no `sid`, and the answer is `200`. A token
+     * refused, or a request built wrong, ends nothing and answers `400` with `{"error":"invalid_request"}`; both are
+     * never cached (§2.8). A refusal is logged by its reason, never with the token.
+     *
+     * Example:
+     *
+     * ```php
+     * $response = $authentication->backChannelLogout($request);   // 200, or 400 for a token refused
+     * ```
+     *
+     * @throws RuntimeException when the session store or the replay cache cannot answer: nothing is accepted then
+     */
+    public function backChannelLogout(ServerRequestInterface $request): ResponseInterface
+    {
+        $type = strtolower(trim(explode(';', $request->getHeaderLine('Content-Type'))[0]));
+        $body = $request->getBody();
+        if ($body->isSeekable()) {
+            $body->rewind();
+        }
+        $tokens = $type === 'application/x-www-form-urlencoded'
+            ? self::form($body->getContents())['logout_token'] ?? []
+            : [];
+        if (count($tokens) !== 1 || $tokens[0] === '') {
+            return $this->logoutRefused('request');
+        }
+
+        $target = $this->logoutTarget($tokens[0]);
+        if (is_string($target)) {
+            return $this->logoutRefused($target);
+        }
+        [$by, $value] = $target;
+        $ended = $by === 'sid' ? $this->sessions->destroyBySid($value) : $this->sessions->destroyBySubject($value);
+        $this->http->logger()->info('A back-channel logout ended {count} session(s).', ['count' => $ended]);
+
+        return $this->responses->createResponse(StatusCodeInterface::STATUS_OK)
+            ->withHeader('Cache-Control', 'no-store');
     }
 
     /**
@@ -603,6 +698,13 @@ final class Authentication
         if ($this->settings->audience !== null) {
             $parameters['audience'] = $this->settings->audience;
         }
+        // A step-up (RFC 9470 §4): the level, kept only when advertised, and how recent the sign-in must be.
+        if ($attempt->acrValues !== null) {
+            $parameters['acr_values'] = $attempt->acrValues;
+        }
+        if ($attempt->maxAge !== null) {
+            $parameters['max_age'] = (string) $attempt->maxAge;
+        }
 
         $pushed = $document->endpoint(self::PUSHED);
         if ($pushed === null) {
@@ -701,6 +803,15 @@ final class Authentication
             throw self::providerError();
         }
         $claims = $this->idTokenClaims($idToken, $attempt->nonce, $document);
+        // With max_age asked for, the sign-in must be that recent (OpenID Connect Core §3.1.3.7, step 13).
+        /** @var mixed $authTime */
+        $authTime = $claims['auth_time'] ?? null;
+        if (
+            $attempt->maxAge !== null
+            && (!is_int($authTime) || $this->http->now() - $authTime > $attempt->maxAge + self::LEEWAY)
+        ) {
+            throw self::providerError();
+        }
 
         $userinfoEndpoint = $document->endpoint(self::USERINFO) ?? throw self::providerError();
         [$userinfo] = $this->call(fn (): array => $this->http->getJson(
@@ -810,6 +921,121 @@ final class Authentication
         }
 
         throw new LogicException('onSignedIn returns [\'data\' => …], null, or false to refuse the sign-in.');
+    }
+
+    /**
+     * The `acr_values` asked for, kept only when discovery's `acr_values_supported` lists every value (§5.1, step
+     * 1), or null: none asked for, or one the issuer does not offer.
+     *
+     * @throws SignInRefused when discovery cannot be read
+     */
+    private function advertised(?string $asked): ?string
+    {
+        $values = self::scopes($asked ?? '');
+        if ($values === []) {
+            return null;
+        }
+        /** @var mixed $supported */
+        $supported = $this->document()->metadata['acr_values_supported'] ?? null;
+        if (!is_array($supported)) {
+            return null;
+        }
+        foreach ($values as $value) {
+            if (!in_array($value, $supported, true)) {
+                return null;
+            }
+        }
+
+        return implode(' ', $values);
+    }
+
+    /**
+     * Whose sessions a logout token ends, `['sid', $sid]` or `['sub', $sub]`, once it is checked as Back-Channel
+     * Logout §2.6 says; or why it is refused.
+     *
+     * @return array{'sid'|'sub', non-empty-string}|non-empty-string
+     * @throws RuntimeException when the replay cache cannot answer
+     */
+    private function logoutTarget(#[SensitiveParameter] string $token): array|string
+    {
+        try {
+            $document = $this->discovery->document();
+            // §2.6 steps 2 and 3: `typ`, when there is one, is `logout+jwt`; the issuer's key, with its algorithm.
+            $verified = Jws::verified($token, $this->discovery->keys(), ['logout+jwt'], true);
+        } catch (IssuerUnavailable) {
+            return 'issuer_unavailable';
+        }
+        if ($verified === null) {
+            return 'signature';
+        }
+        $claims = $verified[1];
+        $now = $this->http->now();
+        /** @var mixed $aud */
+        $aud = $claims['aud'] ?? null;
+        $audiences = is_string($aud) ? [$aud] : (is_array($aud) && array_is_list($aud) ? $aud : null);
+        $iat = $claims['iat'] ?? null;
+        $exp = $claims['exp'] ?? null;
+        /** @var mixed $events */
+        $events = $claims['events'] ?? null;
+        /** @var mixed $sid */
+        $sid = $claims['sid'] ?? null;
+        /** @var mixed $sub */
+        $sub = $claims['sub'] ?? null;
+        $jti = $claims['jti'] ?? null;
+
+        // §2.6 step 4, the ID token's rules that apply: iss, aud, iat, exp.
+        if (($claims['iss'] ?? null) !== $document->issuer) {
+            return 'issuer';
+        }
+        if ($audiences === null || !in_array($this->settings->clientId, $audiences, true)) {
+            return 'audience';
+        }
+        if (!is_int($iat) || abs($now - $iat) > self::LOGOUT_TOKEN_WINDOW) {
+            return 'iat';
+        }
+        if ($exp !== null && (!is_int($exp) || $now >= $exp + self::LEEWAY)) {
+            return 'exp';
+        }
+        // Steps 5 to 7: the event, as a JSON object; a sid or a sub; no nonce, so an ID token is never one.
+        if (!is_array($events) || !is_array($events[self::BACK_CHANNEL_LOGOUT_EVENT] ?? null)) {
+            return 'event';
+        }
+        $sid = is_string($sid) && $sid !== '' ? $sid : null;
+        $sub = is_string($sub) && $sub !== '' ? $sub : null;
+        if ($sid === null && $sub === null) {
+            return 'subject';
+        }
+        if (array_key_exists('nonce', $claims)) {
+            return 'nonce';
+        }
+        if (!is_string($jti) || $jti === '') {
+            return 'jti';
+        }
+        // Each token once, claimed after every other check, so a forged token spends nothing. Remembered for as long
+        // as it could still be accepted, counted from its own iat (until LOGOUT_TOKEN_WINDOW past it, which may be
+        // ahead of now), with the leeway again for processes whose clocks differ, and a second for a cache that
+        // counts whole seconds: a token dated ahead is never accepted again the moment its claim expires.
+        $seen = Base64Url::encode(hash('sha256', $document->issuer . ' ' . $jti, true));
+        $ttl = max(1, $iat + self::LOGOUT_TOKEN_WINDOW - $now) + self::LEEWAY + 1;
+        if (!$this->replays->claim('logout:' . $seen, $ttl)) {
+            return 'replayed';
+        }
+
+        return $sid !== null ? ['sid', $sid] : ['sub', $sub];
+    }
+
+    /** `400` `invalid_request`, never cached (Back-Channel Logout §2.8); the reason logged, never the token. */
+    private function logoutRefused(string $reason): ResponseInterface
+    {
+        $this->http->logger()->info('A back-channel logout was refused: {reason}.', [
+            'reason' => $reason,
+            'code' => 'invalid_request',
+        ]);
+
+        return $this->responses->createResponse(StatusCodeInterface::STATUS_BAD_REQUEST)
+            ->withHeader('Content-Type', 'application/json')
+            ->withHeader('Cache-Control', 'no-store')
+            ->withBody($this->streams->createStream(json_encode(['error' => 'invalid_request'], JSON_THROW_ON_ERROR)));
     }
 
     /**
@@ -974,12 +1200,21 @@ final class Authentication
      */
     private static function query(ServerRequestInterface $request): array
     {
+        return self::form($request->getUri()->getQuery());
+    }
+
+    /**
+     * A query or an `application/x-www-form-urlencoded` body, every value of each name in order (`+` a space).
+     *
+     * @return array<string, list<string>>
+     */
+    private static function form(string $encoded): array
+    {
         $values = [];
-        $query = $request->getUri()->getQuery();
-        if ($query === '') {
+        if ($encoded === '') {
             return [];
         }
-        foreach (explode('&', $query) as $pair) {
+        foreach (explode('&', $encoded) as $pair) {
             if ($pair === '') {
                 continue;
             }

@@ -24,6 +24,7 @@ use Clavia\Sdk\Application\SignInRefused;
 use Clavia\Sdk\ClientAuthentication;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\Environment;
+use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\ErrorKind;
 use Clavia\Sdk\Internal\Base64Url;
 use Clavia\Sdk\Internal\Sealing;
@@ -125,6 +126,7 @@ final class SignInTest extends TestCase
             ),
             $this->sessions,
             $this->attempts,
+            InMemoryReplayCache::forDevelopment($this->clock),
             $this->factory,
             $this->factory,
             $onSignedIn,
@@ -916,6 +918,7 @@ final class SignInTest extends TestCase
             new Discovery(Issuer::fromUrl(FakeProvider::ISSUER), $this->provider, $this->factory, $this->factory),
             $this->sessions,
             $this->attempts,
+            InMemoryReplayCache::forDevelopment($this->clock),
             $this->factory,
             $this->factory,
         );

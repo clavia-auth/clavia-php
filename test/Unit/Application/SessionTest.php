@@ -24,6 +24,7 @@ use Clavia\Sdk\Application\Settings;
 use Clavia\Sdk\Application\SignInRefusal;
 use Clavia\Sdk\Application\SignInRefused;
 use Clavia\Sdk\Discovery;
+use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\Internal\Sealing;
 use Clavia\Sdk\Issuer;
 use Clavia\Sdk\Test\Unit\Fake\ArrayCache;
@@ -114,6 +115,7 @@ final class SessionTest extends TestCase
             ),
             $this->sessions,
             InMemoryAttemptStore::forDevelopment($this->clock),
+            InMemoryReplayCache::forDevelopment($this->clock),
             $this->factory,
             $this->factory,
             $onSignedIn,

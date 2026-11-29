@@ -28,7 +28,7 @@ use function preg_match;
  * Example:
  *
  * ```php
- * $authentication = new Authentication($settings, $discovery, $sessions, $attempts, $responses, $streams,
+ * $authentication = new Authentication($settings, $discovery, $sessions, $attempts, $replays, $responses, $streams,
  *     signInFailed: static fn (SignInRefused $refused): ResponseInterface => $responses
  *         ->createResponse($refused->status())
  *         ->withBody($streams->createStream(
