@@ -37,7 +37,7 @@ final readonly class Prover
 
     public function __construct()
     {
-        $this->key = JWKFactory::createECKey('P-256');
+        $this->key = (new JWKFactory())->ec('P-256');
     }
 
     public function proof(string $method, string $url, ?string $accessToken = null, ?string $nonce = null): string
@@ -50,7 +50,6 @@ final readonly class Prover
             $claims['nonce'] = $nonce;
         }
         $jws = (new JWSBuilder(new AlgorithmManager([new ES256()])))
-            ->create()
             ->withPayload(json_encode($claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES))
             ->addSignature($this->key, ['alg' => 'ES256', 'typ' => 'dpop+jwt', 'jwk' => $this->key->toPublic()->all()])
             ->build();
