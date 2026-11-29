@@ -213,6 +213,9 @@ final class VerifierTest extends TestCase
         yield 'typ JWT' => [
             static fn (Tokens $t, int $now): string => $t->sign(Tokens::claims($now), header: ['typ' => 'JWT']),
         ];
+        yield 'no typ, as an ID token may come' => [
+            static fn (Tokens $t, int $now): string => $t->sign(Tokens::claims($now), header: ['typ' => null]),
+        ];
         yield 'an ID token\'s typ' => [
             static fn (Tokens $t, int $now): string => $t->sign(Tokens::claims($now), header: ['typ' => 'id+jwt']),
         ];

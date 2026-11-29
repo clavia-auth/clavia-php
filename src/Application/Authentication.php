@@ -1,0 +1,677 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk\Application;
+
+use Clavia\Sdk\ClientAuthentication;
+use Clavia\Sdk\Discovery;
+use Clavia\Sdk\DiscoveryDocument;
+use Clavia\Sdk\Internal\Base64Url;
+use Clavia\Sdk\Internal\IssuerHttp;
+use Clavia\Sdk\Internal\Jws;
+use Clavia\Sdk\Internal\Sealing;
+use Clavia\Sdk\IssuerProblem;
+use Clavia\Sdk\IssuerUnavailable;
+use Closure;
+use Fig\Http\Message\StatusCodeInterface;
+use InvalidArgumentException;
+use LogicException;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Log\LogLevel;
+use SensitiveParameter;
+
+use function array_is_list;
+use function array_key_exists;
+use function base64_encode;
+use function count;
+use function explode;
+use function hash;
+use function hash_equals;
+use function http_build_query;
+use function implode;
+use function in_array;
+use function is_array;
+use function is_int;
+use function is_string;
+use function random_bytes;
+use function str_contains;
+use function strtolower;
+use function trim;
+use function urldecode;
+use function urlencode;
+
+use const PHP_QUERY_RFC3986;
+
+/**
+ * Sign-in for a server-rendered application, as a backend for frontend (clavia's `docs/design/sdks.md` §5.1): the
+ * authorization code flow with PKCE, a pushed authorization request whenever the issuer offers one, the ID token
+ * checked, the person read from userinfo, and a session kept on the server behind a 256-bit handle in one cookie.
+ * The tokens never reach the browser.
+ *
+ * - {@see Authentication::beginSignIn()} serves `GET {base}/sign-in?return_to=/path`: it sends the browser to the
+ *   issuer (`303`). A `return_to` that is not a local path is refused (`400`); without one, the person lands on `/`.
+ * - {@see Authentication::completeSignIn()} serves `GET {base}/callback`: it makes the session and sends the
+ *   browser to its `return_to` (`303`), or answers the sign-in-failed page.
+ *
+ * {@see Routes} serves both under `base`. Two hooks shape a sign-in:
+ *
+ * - `onSignedIn(Person $person, array $claims)`, called once a person has signed in and before the session is made,
+ *   with the ID token's claims: it returns `['data' => …]` to keep as the session's `data` (at most 4 KiB of JSON),
+ *   `null` to keep none, or `false` to refuse the sign-in (`access_denied`).
+ * - `signInFailed(SignInRefused $refused, ServerRequestInterface $request)` returns the page a refused sign-in
+ *   answers with. By default, "Sign-in failed." and the refusal's status, nothing more: the issuer's words never
+ *   reach a page.
+ *
+ * Every refusal is logged to the discovery's logger by reason and `error` code, never with a token, a code, a
+ * secret or the issuer's description.
+ *
+ * Example:
+ *
+ * ```php
+ * $factory = new Psr17Factory();
+ * $settings = Settings::fromEnvironment();
+ * $discovery = new Discovery($settings->issuer, $client, $factory, $factory, $cache, logger: $logger);
+ * $authentication = new Authentication(
+ *     $settings,
+ *     $discovery,
+ *     new RedisSessionStore($redis),
+ *     new RedisAttemptStore($redis),
+ *     $factory,
+ *     $factory,
+ *     onSignedIn: static fn (Person $person, array $claims): ?array => $person->emailVerified === true
+ *         ? ['data' => ['plan' => 'pro']]
+ *         : null,
+ * );
+ * $routes = new Routes($authentication);   // a PSR-15 handler, mounted on /auth/*
+ * ```
+ */
+final class Authentication
+{
+    /** How long a sign-in may take between the redirect and the callback, in seconds. */
+    public const int ATTEMPT_LIFETIME = 600;
+
+    /** The clock skew an ID token's `exp`, `iat` and `nbf` are allowed, in seconds. */
+    public const int LEEWAY = 30;
+
+    private const string AUTHORIZATION = 'authorization_endpoint';
+    private const string PUSHED = 'pushed_authorization_request_endpoint';
+    private const string TOKEN = 'token_endpoint';
+    private const string USERINFO = 'userinfo_endpoint';
+
+    /** The parameters of an authorization response that may appear once only (RFC 6749 §3.1). */
+    private const array SINGLE = ['iss', 'state', 'code', 'error'];
+
+    private readonly IssuerHttp $http;
+
+    /** @var (Closure(Person, array<string, mixed>): mixed)|null */
+    private readonly ?Closure $onSignedIn;
+
+    /** @var (Closure(SignInRefused, ServerRequestInterface): ResponseInterface)|null */
+    private readonly ?Closure $signInFailed;
+
+    /**
+     * @param (callable(Person, array<string, mixed>): (array{data: mixed}|false|null))|null $onSignedIn
+     * @param (callable(SignInRefused, ServerRequestInterface): ResponseInterface)|null $signInFailed
+     * @throws InvalidArgumentException when \$discovery is not for the issuer of \$settings
+     */
+    public function __construct(
+        private readonly Settings $settings,
+        private readonly Discovery $discovery,
+        private readonly SessionStore $sessions,
+        private readonly AttemptStore $attempts,
+        private readonly ResponseFactoryInterface $responses,
+        private readonly StreamFactoryInterface $streams,
+        ?callable $onSignedIn = null,
+        ?callable $signInFailed = null,
+    ) {
+        $issuer = $discovery->issuer();
+        if ($issuer->url !== $settings->issuer->url || $issuer->environment !== $settings->issuer->environment) {
+            throw new InvalidArgumentException('The discovery is for another issuer than the settings name.');
+        }
+        $this->http = $discovery->http();
+        $this->onSignedIn = $onSignedIn === null ? null : Closure::fromCallable($onSignedIn);
+        $this->signInFailed = $signInFailed === null ? null : Closure::fromCallable($signInFailed);
+    }
+
+    public function settings(): Settings
+    {
+        return $this->settings;
+    }
+
+    /**
+     * `GET {base}/sign-in?return_to=/path`: a state, a nonce and a PKCE verifier are made, the attempt is kept for
+     * ten minutes and the browser bound to it by `__Host-clavia_tx`, and it is sent (`303`) to the authorization
+     * endpoint, with `client_id` and `request_uri` alone when the request was pushed (RFC 9126).
+     */
+    public function beginSignIn(ServerRequestInterface $request): ResponseInterface
+    {
+        $path = self::query($request)['return_to'][0] ?? null;
+        try {
+            $returnTo = $path === null ? ReturnTo::root() : ReturnTo::fromPath($path);
+        } catch (InvalidArgumentException) {
+            return $this->page(StatusCodeInterface::STATUS_BAD_REQUEST, 'return_to is not a local path.');
+        }
+
+        try {
+            $attempt = SignInAttempt::begin(self::random(), self::random(), self::random(), $returnTo);
+            $location = $this->authorizationUrl($attempt);
+            $this->attempts->put(
+                Sealing::sealAttempt($this->settings->sessionKeys, $attempt),
+                $attempt->state,
+                self::ATTEMPT_LIFETIME,
+            );
+        } catch (SignInRefused $refused) {
+            return $this->failed($refused, $request, []);
+        }
+
+        return $this->redirect($location, [
+            $this->cookie($this->attemptCookie(), $attempt->state, self::ATTEMPT_LIFETIME),
+        ]);
+    }
+
+    /**
+     * `GET {base}/callback`: the attempt is claimed by the browser that started it, the code redeemed, the ID token
+     * and userinfo checked, the session made behind a new handle in `__Host-clavia_session`, and the browser sent
+     * (`303`) to its return path. A refusal answers the sign-in-failed page. The attempt cookie goes, whatever
+     * happens.
+     */
+    public function completeSignIn(ServerRequestInterface $request): ResponseInterface
+    {
+        $clear = $this->cookie($this->attemptCookie(), '', 0);
+        $lifetime = $this->settings->absoluteLifetime;
+        try {
+            $query = self::query($request);
+            $attempt = $this->claim($request, $query);
+            [$tokens, $claims, $person] = $this->redeem($query, $attempt);
+            /** @var mixed $data */
+            $data = $this->decide($person, $claims);
+
+            /** @var mixed $sid */
+            $sid = $claims['sid'] ?? null;
+            $sid = is_string($sid) ? $sid : null;
+            $session = Session::start($person, $sid, $tokens, $this->http->now(), $lifetime, $data);
+            // A new handle at every sign-in, never one the browser brought (§7, _A session is fixed by nobody_).
+            $handle = Handle::new();
+            $key = $handle->digest();
+            $this->sessions->create(
+                $key,
+                Sealing::sealSession($this->settings->sessionKeys, $key, $session),
+                $lifetime,
+                SessionIndex::of($session->sid, $person->sub),
+            );
+        } catch (SignInRefused $refused) {
+            return $this->failed($refused, $request, [$clear]);
+        }
+
+        return $this->redirect($this->settings->appUrl . $attempt->returnTo->path, [
+            $clear,
+            $this->cookie($this->sessionCookie(), $handle->value, $lifetime),
+        ]);
+    }
+
+    /**
+     * A plain-text page, never cached.
+     *
+     * @internal
+     * @psalm-internal Clavia\Sdk
+     * @param array<string, string> $headers
+     */
+    public function page(int $status, string $text, array $headers = []): ResponseInterface
+    {
+        $response = $this->responses->createResponse($status)
+            ->withHeader('Content-Type', 'text/plain; charset=utf-8')
+            ->withHeader('Cache-Control', 'no-store')
+            ->withBody($this->streams->createStream($text));
+        foreach ($headers as $name => $value) {
+            $response = $response->withHeader($name, $value);
+        }
+
+        return $response;
+    }
+
+    /** `__Host-clavia_tx`, or `clavia_tx` over plain http to this machine. */
+    public function attemptCookie(): string
+    {
+        return $this->settings->secureCookies() ? '__Host-clavia_tx' : 'clavia_tx';
+    }
+
+    /** `__Host-clavia_session`, or `clavia_session` over plain http to this machine. */
+    public function sessionCookie(): string
+    {
+        return $this->settings->secureCookies() ? '__Host-clavia_session' : 'clavia_session';
+    }
+
+    /**
+     * The attempt this callback belongs to, taken once: the state must be the browser's own, compared in constant
+     * time (RFC 9700 §4.7), before anything is redeemed.
+     *
+     * @param array<string, list<string>> $query
+     * @throws SignInRefused
+     */
+    private function claim(ServerRequestInterface $request, array $query): SignInAttempt
+    {
+        $state = $query['state'][0] ?? '';
+        $expected = $this->readCookie($request, $this->attemptCookie());
+        if ($state === '' || $expected === null || !hash_equals($expected, $state)) {
+            throw new SignInRefused(SignInRefusal::UnknownAttempt);
+        }
+        $sealed = $this->attempts->take($state);
+        $attempt = $sealed === null ? null : Sealing::openAttempt($this->settings->sessionKeys, $state, $sealed);
+        if ($attempt === null) {
+            throw new SignInRefused(SignInRefusal::UnknownAttempt);
+        }
+
+        return $attempt;
+    }
+
+    /**
+     * Where to send the browser for \$attempt: the authorization endpoint, with a pushed request when offered.
+     *
+     * @throws SignInRefused
+     */
+    private function authorizationUrl(SignInAttempt $attempt): string
+    {
+        $document = $this->document();
+        $endpoint = $document->endpoint(self::AUTHORIZATION) ?? throw self::providerError();
+        $parameters = [
+            'client_id' => $this->settings->clientId,
+            'response_type' => 'code',
+            'redirect_uri' => $this->settings->redirectUri(),
+            'scope' => implode(' ', $this->settings->scopes),
+            'state' => $attempt->state,
+            'nonce' => $attempt->nonce,
+            'code_challenge' => Base64Url::encode(hash('sha256', $attempt->codeVerifier, true)),
+            'code_challenge_method' => 'S256',
+        ];
+        if ($this->settings->audience !== null) {
+            $parameters['audience'] = $this->settings->audience;
+        }
+
+        $pushed = $document->endpoint(self::PUSHED);
+        if ($pushed === null) {
+            return self::withQuery($endpoint, $parameters);
+        }
+        // RFC 9126: the parameters never reach the address bar.
+        [$form, $headers] = $this->authenticated($parameters);
+        [$answer] = $this->call(
+            fn (): array => $this->http->postForm(
+                self::PUSHED,
+                $pushed,
+                $form,
+                $headers,
+                StatusCodeInterface::STATUS_CREATED,
+            ),
+        );
+        $requestUri = $answer['request_uri'] ?? null;
+        $expiresIn = $answer['expires_in'] ?? null;
+        if (!is_string($requestUri) || $requestUri === '' || !is_int($expiresIn) || $expiresIn <= 0) {
+            throw self::providerError();
+        }
+
+        return self::withQuery($endpoint, ['client_id' => $this->settings->clientId, 'request_uri' => $requestUri]);
+    }
+
+    /**
+     * The callback checked and its code redeemed: RFC 9207's `iss` when the issuer advertises it (or sends it), the
+     * error the issuer sent, the token response, the ID token (OpenID Connect Core §3.1.3.7), then userinfo, whose
+     * `sub` must be the ID token's (§5.3.2).
+     *
+     * @param array<string, list<string>> $query
+     * @return array{TokenSet, array<string, mixed>, Person}
+     * @throws SignInRefused
+     */
+    private function redeem(array $query, SignInAttempt $attempt): array
+    {
+        foreach (self::SINGLE as $name) {
+            if (count($query[$name] ?? []) > 1) {
+                throw self::providerError();
+            }
+        }
+        $document = $this->document();
+        $iss = $query['iss'][0] ?? '';
+        if ($iss === '' && ($document->metadata['authorization_response_iss_parameter_supported'] ?? null) === true) {
+            throw self::providerError();
+        }
+        if ($iss !== '' && $iss !== $document->issuer) {
+            throw self::providerError();
+        }
+        $error = $query['error'][0] ?? '';
+        if ($error !== '') {
+            throw new SignInRefused(
+                $error === 'access_denied' ? SignInRefusal::AccessDenied : SignInRefusal::ProviderError,
+                $error,
+            );
+        }
+        // The code flow only: an implicit or hybrid answer is none this client asked for.
+        if (isset($query['id_token']) || isset($query['token'])) {
+            throw self::providerError();
+        }
+        $code = $query['code'][0] ?? '';
+        if ($code === '') {
+            throw self::providerError();
+        }
+
+        $tokenEndpoint = $document->endpoint(self::TOKEN) ?? throw self::providerError();
+        [$form, $headers] = $this->authenticated([
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'redirect_uri' => $this->settings->redirectUri(),
+            'code_verifier' => $attempt->codeVerifier,
+        ], false);
+        [$answer] = $this->call(fn (): array => $this->http->postForm(self::TOKEN, $tokenEndpoint, $form, $headers));
+
+        $accessToken = $answer['access_token'] ?? null;
+        $tokenType = $answer['token_type'] ?? null;
+        /** @var mixed $expiresIn */
+        $expiresIn = $answer['expires_in'] ?? 0;
+        /** @var mixed $refresh */
+        $refresh = $answer['refresh_token'] ?? null;
+        $refreshToken = is_string($refresh) && $refresh !== '' ? $refresh : null;
+        $scope = $answer['scope'] ?? null;
+        $idToken = $answer['id_token'] ?? null;
+        if (
+            !is_string($accessToken)
+            || $accessToken === ''
+            || !is_string($tokenType)
+            || strtolower($tokenType) !== 'bearer'
+            || !is_int($expiresIn)
+            || $expiresIn < 0
+            || ($refresh !== null && $refreshToken === null)
+            || ($scope !== null && !is_string($scope))
+            || !is_string($idToken)
+            || $idToken === ''
+        ) {
+            throw self::providerError();
+        }
+        $claims = $this->idTokenClaims($idToken, $attempt, $document);
+
+        $userinfoEndpoint = $document->endpoint(self::USERINFO) ?? throw self::providerError();
+        [$userinfo] = $this->call(fn (): array => $this->http->getJson(
+            self::USERINFO,
+            $userinfoEndpoint,
+            ['Authorization' => 'Bearer ' . $accessToken],
+        ));
+        if (($userinfo['sub'] ?? null) !== $claims['sub']) {
+            throw self::providerError();
+        }
+
+        $scopes = [];
+        foreach (explode(' ', $scope ?? implode(' ', $this->settings->scopes)) as $granted) {
+            if ($granted !== '') {
+                $scopes[] = $granted;
+            }
+        }
+
+        return [
+            TokenSet::issued(
+                $accessToken,
+                $this->http->now() + $expiresIn,
+                $refreshToken,
+                $idToken,
+                $scopes,
+            ),
+            $claims,
+            Person::fromClaims($userinfo),
+        ];
+    }
+
+    /**
+     * The ID token's claims, once it is checked as OpenID Connect Core §3.1.3.7 says: signed by the issuer's key
+     * named by `kid`, with that key's own algorithm (one discovery advertises, when it lists them), typed `JWT` or
+     * not at all; `iss` exactly the issuer; `aud` naming this client, and `azp` this client when there are several
+     * audiences or an `azp` at all; `exp` to come and `iat` past, within the leeway; and the attempt's `nonce`.
+     *
+     * @return array<string, mixed> with `sub` a non-empty string
+     * @throws SignInRefused
+     */
+    private function idTokenClaims(
+        #[SensitiveParameter] string $idToken,
+        SignInAttempt $attempt,
+        DiscoveryDocument $document,
+    ): array {
+        $verified = $this->call(fn (): ?array => Jws::verified($idToken, $this->discovery->keys(), ['jwt'], true));
+        if ($verified === null) {
+            throw self::providerError();
+        }
+        [$header, $claims] = $verified;
+        /** @var mixed $advertised */
+        $advertised = $document->metadata['id_token_signing_alg_values_supported'] ?? null;
+        if (is_array($advertised) && !in_array($header['alg'] ?? null, $advertised, true)) {
+            throw self::providerError();
+        }
+
+        $clientId = $this->settings->clientId;
+        $now = $this->http->now();
+        /** @var mixed $aud */
+        $aud = $claims['aud'] ?? null;
+        $audiences = is_string($aud) ? [$aud] : (is_array($aud) && array_is_list($aud) ? $aud : null);
+        /** @var mixed $azp */
+        $azp = $claims['azp'] ?? null;
+        $exp = $claims['exp'] ?? null;
+        $iat = $claims['iat'] ?? null;
+        $nbf = $claims['nbf'] ?? null;
+        $sub = $claims['sub'] ?? null;
+        $nonce = $claims['nonce'] ?? null;
+        if (
+            ($claims['iss'] ?? null) !== $document->issuer
+            || $audiences === null
+            || !in_array($clientId, $audiences, true)
+            || (count($audiences) > 1 && $azp === null)
+            || ($azp !== null && $azp !== $clientId)
+            || !is_int($exp)
+            || $now >= $exp + self::LEEWAY
+            || !is_int($iat)
+            || $iat > $now + self::LEEWAY
+            || ($nbf !== null && (!is_int($nbf) || $nbf > $now + self::LEEWAY))
+            || (array_key_exists('auth_time', $claims) && !is_int($claims['auth_time']))
+            || !is_string($sub)
+            || $sub === ''
+            || !is_string($nonce)
+            || !hash_equals($attempt->nonce, $nonce)
+        ) {
+            throw self::providerError();
+        }
+
+        return $claims;
+    }
+
+    /**
+     * What the application's `onSignedIn` decides: the session's `data`, or a refusal.
+     *
+     * @param array<string, mixed> $claims
+     * @throws SignInRefused
+     */
+    private function decide(Person $person, array $claims): mixed
+    {
+        if ($this->onSignedIn === null) {
+            return null;
+        }
+        /** @var mixed $decision */
+        $decision = ($this->onSignedIn)($person, $claims);
+        if ($decision === false) {
+            throw new SignInRefused(SignInRefusal::AccessDenied);
+        }
+        if ($decision === null) {
+            return null;
+        }
+        if (is_array($decision) && array_key_exists('data', $decision)) {
+            return $decision['data'];
+        }
+
+        throw new LogicException('onSignedIn returns [\'data\' => …], null, or false to refuse the sign-in.');
+    }
+
+    /**
+     * The form and headers that authenticate this client (RFC 6749 §2.3.1): the secret in `Authorization`, each
+     * part form-encoded (`client_secret_basic`), or in the form (`client_secret_post`). With
+     * `client_secret_basic`, \$withId keeps the `client_id` an authorization request carries anyway.
+     *
+     * @param array<string, string> $form
+     * @return array{array<string, string>, array<string, string>}
+     */
+    private function authenticated(array $form, bool $withId = true): array
+    {
+        $clientId = $this->settings->clientId;
+        if ($this->settings->clientAuthentication === ClientAuthentication::ClientSecretPost) {
+            return [['client_id' => $clientId, 'client_secret' => $this->settings->secret()] + $form, []];
+        }
+        if (!$withId) {
+            unset($form['client_id']);
+        }
+
+        return [$form, [
+            'Authorization' => 'Basic '
+                . base64_encode(urlencode($clientId) . ':' . urlencode($this->settings->secret())),
+        ]];
+    }
+
+    /** @throws SignInRefused */
+    private function document(): DiscoveryDocument
+    {
+        return $this->call(fn (): DiscoveryDocument => $this->discovery->document());
+    }
+
+    /**
+     * \$work, with the issuer's failures as refusals: `unreachable` when nothing answered, `provider_error`
+     * otherwise. \$work's own failures are logged already, by endpoint, problem and status.
+     *
+     * @template T
+     * @param Closure(): T $work
+     * @return T
+     * @throws SignInRefused
+     */
+    private function call(Closure $work): mixed
+    {
+        try {
+            return $work();
+        } catch (IssuerUnavailable $error) {
+            throw new SignInRefused(
+                $error->problem === IssuerProblem::Unreachable
+                    ? SignInRefusal::Unreachable
+                    : SignInRefusal::ProviderError,
+                null,
+                $error,
+            );
+        }
+    }
+
+    /**
+     * The page a refusal answers with, the cookies given set on it, never cached; the refusal logged by reason and
+     * code.
+     *
+     * @param list<string> $cookies
+     */
+    private function failed(SignInRefused $refused, ServerRequestInterface $request, array $cookies): ResponseInterface
+    {
+        $this->http->logger()->log(
+            in_array($refused->reason, [SignInRefusal::UnknownAttempt, SignInRefusal::AccessDenied], true)
+                ? LogLevel::INFO
+                : LogLevel::WARNING,
+            'A sign-in was refused: {reason}.',
+            ['kind' => $refused->kind()->value, 'reason' => $refused->reason->value, 'code' => $refused->errorCode],
+        );
+        $page = $this->signInFailed === null
+            ? $this->page($refused->status(), 'Sign-in failed.')
+            : ($this->signInFailed)($refused, $request);
+        foreach ($cookies as $cookie) {
+            $page = $page->withAddedHeader('Set-Cookie', $cookie);
+        }
+
+        return $page->withHeader('Cache-Control', 'no-store');
+    }
+
+    /** @param list<string> $cookies */
+    private function redirect(string $location, array $cookies): ResponseInterface
+    {
+        $response = $this->responses->createResponse(StatusCodeInterface::STATUS_SEE_OTHER)
+            ->withHeader('Location', $location)
+            ->withHeader('Cache-Control', 'no-store');
+        foreach ($cookies as $cookie) {
+            $response = $response->withAddedHeader('Set-Cookie', $cookie);
+        }
+
+        return $response;
+    }
+
+    /**
+     * A `Set-Cookie` value (§2, _Cookies_): `Path=/`, no `Domain`, `HttpOnly`, `SameSite=Lax`, and `Secure` but over
+     * plain http to this machine. A \$maxAge of 0 deletes the cookie.
+     */
+    private function cookie(string $name, #[SensitiveParameter] string $value, int $maxAge): string
+    {
+        return $name . '=' . $value . '; Path=/; Max-Age=' . $maxAge . '; HttpOnly; SameSite=Lax'
+            . ($this->settings->secureCookies() ? '; Secure' : '');
+    }
+
+    /** The cookie \$name the request carries, from the server's cookie parameters or its `Cookie` header. */
+    private function readCookie(ServerRequestInterface $request, string $name): ?string
+    {
+        /** @var mixed $value */
+        $value = $request->getCookieParams()[$name] ?? null;
+        if (is_string($value)) {
+            return $value;
+        }
+        foreach ($request->getHeader('Cookie') as $header) {
+            foreach (explode(';', $header) as $pair) {
+                $parts = explode('=', $pair, 2);
+                if (count($parts) === 2 && trim($parts[0]) === $name) {
+                    return trim($parts[1]);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The request's query, every value of each name in order, decoded as a form is (`+` a space), as a browser
+     * sent it: PHP's own parsing would rename and nest some names.
+     *
+     * @return array<string, list<string>>
+     */
+    private static function query(ServerRequestInterface $request): array
+    {
+        $values = [];
+        $query = $request->getUri()->getQuery();
+        if ($query === '') {
+            return [];
+        }
+        foreach (explode('&', $query) as $pair) {
+            if ($pair === '') {
+                continue;
+            }
+            $parts = explode('=', $pair, 2);
+            $values[urldecode($parts[0])][] = urldecode($parts[1] ?? '');
+        }
+
+        return $values;
+    }
+
+    /** @param array<string, string> $parameters */
+    private static function withQuery(string $url, array $parameters): string
+    {
+        return $url . (str_contains($url, '?') ? '&' : '?') . http_build_query($parameters, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /** 256 random bits, base64url: a state, a nonce, or a PKCE verifier (43 characters, RFC 7636 §4.1). */
+    private static function random(): string
+    {
+        return Base64Url::encode(random_bytes(32));
+    }
+
+    private static function providerError(): SignInRefused
+    {
+        return new SignInRefused(SignInRefusal::ProviderError);
+    }
+}

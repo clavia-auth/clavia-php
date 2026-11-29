@@ -27,6 +27,7 @@ use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Log\LoggerInterface;
 use Psr\SimpleCache\CacheInterface;
 use Psr\SimpleCache\InvalidArgumentException;
+use SensitiveParameter;
 use stdClass;
 
 use function explode;
@@ -65,32 +66,16 @@ final readonly class IssuerHttp
     }
 
     /**
-     * The JSON object at $url, and the response it came in (for its headers).
+     * The JSON object at $url, and the response it came in (for its headers). \$headers go with the request, as
+     * userinfo's `Authorization` does.
      *
-     * @return array{array<string, mixed>, ResponseInterface}
-     * @throws IssuerUnavailable
-     */
-    public function getJson(string $endpoint, string $url): array
-    {
-        $request = $this->requests->createRequest(RequestMethodInterface::METHOD_GET, $url);
-
-        return $this->send($endpoint, $url, $request);
-    }
-
-    /**
-     * The JSON object a form posted to \$url answers with, and the response it came in. The form is encoded as
-     * `application/x-www-form-urlencoded` (RFC 6749 Appendix B).
-     *
-     * @param array<string, string> $form
      * @param array<string, string> $headers
      * @return array{array<string, mixed>, ResponseInterface}
      * @throws IssuerUnavailable
      */
-    public function postForm(string $endpoint, string $url, array $form, array $headers = []): array
+    public function getJson(string $endpoint, string $url, array $headers = []): array
     {
-        $request = $this->requests->createRequest(RequestMethodInterface::METHOD_POST, $url)
-            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
-            ->withBody($this->streams->createStream(http_build_query($form, '', '&', PHP_QUERY_RFC1738)));
+        $request = $this->requests->createRequest(RequestMethodInterface::METHOD_GET, $url);
         foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);
         }
@@ -99,11 +84,42 @@ final readonly class IssuerHttp
     }
 
     /**
+     * The JSON object a form posted to \$url answers with, and the response it came in. The form is encoded as
+     * `application/x-www-form-urlencoded` (RFC 6749 Appendix B). The answer is taken with \$status alone: `200`,
+     * or `201` for a pushed authorization request (RFC 9126 §2.2).
+     *
+     * @param array<string, string> $form
+     * @param array<string, string> $headers
      * @return array{array<string, mixed>, ResponseInterface}
      * @throws IssuerUnavailable
      */
-    private function send(string $endpoint, string $url, RequestInterface $request): array
-    {
+    public function postForm(
+        string $endpoint,
+        string $url,
+        #[SensitiveParameter] array $form,
+        #[SensitiveParameter] array $headers = [],
+        int $status = StatusCodeInterface::STATUS_OK,
+    ): array {
+        $request = $this->requests->createRequest(RequestMethodInterface::METHOD_POST, $url)
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withBody($this->streams->createStream(http_build_query($form, '', '&', PHP_QUERY_RFC1738)));
+        foreach ($headers as $name => $value) {
+            $request = $request->withHeader($name, $value);
+        }
+
+        return $this->send($endpoint, $url, $request, $status);
+    }
+
+    /**
+     * @return array{array<string, mixed>, ResponseInterface}
+     * @throws IssuerUnavailable
+     */
+    private function send(
+        string $endpoint,
+        string $url,
+        RequestInterface $request,
+        int $expected = StatusCodeInterface::STATUS_OK,
+    ): array {
         if (!$this->issuer->permits($url)) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::InsecureUrl));
         }
@@ -121,7 +137,7 @@ final readonly class IssuerHttp
         ) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::Redirected, $status));
         }
-        if ($status !== StatusCodeInterface::STATUS_OK) {
+        if ($status !== $expected) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::UnexpectedStatus, $status));
         }
         if (!self::isJson($response->getHeaderLine('Content-Type'))) {
@@ -155,6 +171,12 @@ final readonly class IssuerHttp
         ]);
 
         return $error;
+    }
+
+    /** The PSR-3 logger every failure at the issuer, and every refused sign-in, is logged to. */
+    public function logger(): LoggerInterface
+    {
+        return $this->logger;
     }
 
     /** Now, as a Unix timestamp, from the PSR-20 clock. */

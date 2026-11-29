@@ -62,13 +62,14 @@ final class Jws
 
     /**
      * The token's header and claims once its signature holds, or null when it does not, or the token is not a
-     * compact JWS of one of \$types (compared without case, `application/` optional, RFC 7515 §4.1.9).
+     * compact JWS of one of \$types (compared without case, `application/` optional, RFC 7515 §4.1.9). With
+     * \$untyped, a token with no `typ` at all is taken too: an ID token, which OpenID Connect Core does not type.
      *
      * @param list<string> $types
      * @return array{array<string, mixed>, array<string, mixed>}|null
      * @throws IssuerUnavailable when the issuer's keys cannot be read
      */
-    public static function verified(string $token, KeySet $keys, array $types): ?array
+    public static function verified(string $token, KeySet $keys, array $types, bool $untyped = false): ?array
     {
         // The token is the caller's: whatever the library throws reading it is a token refused, not a failure.
         try {
@@ -85,7 +86,7 @@ final class Jws
         if (
             !is_string($alg)
             || !is_string($kid)
-            || !self::typed($header['typ'] ?? null, $types)
+            || !(self::typed($header['typ'] ?? null, $types) || ($untyped && !array_key_exists('typ', $header)))
             || array_key_exists('crit', $header)
             || array_key_exists('b64', $header)
         ) {
