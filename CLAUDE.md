@@ -58,6 +58,10 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   (`composer test-e2e`, test/E2e/README.md), which `.github/workflows/e2e.yml` starts from the release
   `composer.json` states (`extra.clavia.release`) and from `edge`, with `test/E2e/compose.override.yaml` merged in
   for back-channel logout. PHPCS and Psalm cover `examples` and `generator` too.
+- `conformance/` runs the OpenID Foundation relying-party plans (Basic RP, Config RP, Back-Channel RP logout) against
+  `examples/app`, with the suite as the issuer, compared module by module with `conformance/baseline.json`
+  (`conformance/run.sh`, conformance/README.md); `.github/workflows/conformance.yml` runs it nightly. Its harness is
+  `Clavia\Sdk\Conformance\` (autoload-dev), covered by PHPCS, Psalm and the header test like `examples`.
 - `src/Redis` holds the adapters on `ext-redis` (the replay cache, the session and attempt stores; Redis 7.0 or
   later, not a Cluster); `src/Testing` the contracts published for an application's own
   adapters (`ReplayCacheContract`, `SessionStoreContract`, `AttemptStoreContract`), which the SDK's own run too.

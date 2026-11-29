@@ -1,0 +1,54 @@
+# The OpenID Foundation conformance suite, as the issuer the relying-party plans test the SDK against
+# (conformance/README.md). conformance/run.sh starts it; nothing of Clavia runs here: the suite is the OP.
+#
+# - The suite answers at https://suite.clavia.test, a TLS front with the run's own certificate, published on
+#   127.0.0.1:${CLAVIA_CONFORMANCE_PORT} alone.
+# - The relying party is the example application of examples/app, under PHP's built-in server on this machine at
+#   ${CLAVIA_CONFORMANCE_APP_PORT}. The same front terminates TLS for it as https://rp.clavia.test:${CLAVIA_CONFORMANCE_RP_PORT},
+#   as a web server does in production: the suite posts its logout tokens there, and the harness, as the browser,
+#   goes there too.
+# - The Redis the application keeps its sessions, sign-in attempts and logout tokens in, on
+#   127.0.0.1:${CLAVIA_CONFORMANCE_REDIS_PORT}.
+name: clavia-php-conformance
+
+services:
+  oidf-mongo:
+    image: mongo:6.0.13
+
+  # The suite's server, the jar run.sh built at the release conformance/README.md names.
+  oidf-server:
+    image: eclipse-temurin:17
+    command:
+      - java
+      - -jar
+      - /server/fapi-test-suite.jar
+      - --fintechlabs.base_url=https://suite.clavia.test
+      - --fintechlabs.devmode=true
+      - --spring.data.mongodb.uri=mongodb://oidf-mongo:27017/test_suite
+    volumes:
+      - ./.work/suite/target:/server:ro
+    depends_on: [oidf-mongo]
+
+  oidf-front:
+    image: caddy:2-alpine
+    ports:
+      - "127.0.0.1:${CLAVIA_CONFORMANCE_PORT:-19443}:443"
+      - "127.0.0.1:${CLAVIA_CONFORMANCE_RP_PORT:-19444}:${CLAVIA_CONFORMANCE_RP_PORT:-19444}"
+    volumes:
+      - ./.work/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./.work/certs:/certs:ro
+    extra_hosts:
+      # The relying party, on this machine (host-gateway: the Docker host, on Linux and on Docker Desktop alike).
+      - "host.docker.internal:host-gateway"
+    depends_on: [oidf-server]
+    networks:
+      default:
+        aliases:
+          # The suite's own name, for a call it makes to itself, and the relying party's, for the logout tokens.
+          - suite.clavia.test
+          - rp.clavia.test
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${CLAVIA_CONFORMANCE_REDIS_PORT:-19379}:6379"
