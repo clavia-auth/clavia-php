@@ -162,6 +162,19 @@ final class SignOutTest extends TestCase
         return $this->routes->handle($request);
     }
 
+    public function testAnApplicationOnAnotherPortSignsOutFromItsOwnOrigin(): void
+    {
+        // The Origin a browser sends carries a port that is not the scheme's default: appUrl keeps it, and they match.
+        $app = 'https://app.example.test:8443';
+        $this->configure(static fn (Settings $settings): Settings => $settings, appUrl: $app);
+        [$cookie, $handle] = $this->signIn($app);
+
+        $response = $this->signOut($cookie, $app, app: $app);
+
+        self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $response->getStatusCode());
+        self::assertNull($this->stored($handle));
+    }
+
     private function stored(string $handle): ?Session
     {
         $key = (string) Handle::fromCookie($handle)?->digest();
