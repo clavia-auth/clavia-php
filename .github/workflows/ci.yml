@@ -34,7 +34,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Documentation alone (*.md) is read by no check: the steps below are skipped, and the job still reports.
+      - id: changes
+        uses: ./.github/actions/documentation-only
+
       - uses: shivammathur/setup-php@v2
+        if: steps.changes.outputs.code == 'true'
         with:
           php-version: ${{ matrix.php }}
           coverage: none
@@ -42,6 +47,7 @@ jobs:
           tools: composer:v2
 
       - name: Install the dependencies
+        if: steps.changes.outputs.code == 'true'
         run: |
           if [ "${{ matrix.dependencies }}" = lowest ]; then
             composer update --prefer-lowest --prefer-stable --no-interaction --no-progress
@@ -50,19 +56,21 @@ jobs:
           fi
 
       - name: Validate composer.json
+        if: steps.changes.outputs.code == 'true'
         run: composer validate --strict
 
       - name: Coding standard, static analysis, tests
-        if: matrix.dependencies == 'highest'
+        if: steps.changes.outputs.code == 'true' && matrix.dependencies == 'highest'
         run: composer check
 
       # The lowest versions this package accepts, its tests only: the tools' own lowest versions are not its
       # concern (Psalm 6.15, the lowest its range allows, crashes on PHP 8.5 through its amphp dependencies).
       - name: Tests
-        if: matrix.dependencies == 'lowest'
+        if: steps.changes.outputs.code == 'true' && matrix.dependencies == 'lowest'
         run: composer test
 
       - name: The Redis adapters against Redis
+        if: steps.changes.outputs.code == 'true'
         env:
           CLAVIA_TEST_REDIS: 127.0.0.1:6379
         run: composer test-redis

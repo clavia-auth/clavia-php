@@ -1,0 +1,49 @@
+name: Documentation only?
+description: >-
+  Whether a push or a pull request changes anything but documentation, so that a job can skip the checks that
+  read none of it and still report success under its own name, as the ruleset's required checks need (a skipped
+  workflow or a skipped matrix job never reports one).
+
+inputs:
+  documentation:
+    description: An extended regular expression for the paths that are documentation alone.
+    default: '\.md$'
+  except:
+    description: An extended regular expression for paths that match `documentation` but that a check reads.
+    default: ''
+
+outputs:
+  code:
+    description: >-
+      'true' when anything but documentation changed, or when it cannot be told (no base, a manual run); 'false'
+      when every changed file is documentation.
+    value: ${{ steps.changes.outputs.code }}
+
+runs:
+  using: composite
+  steps:
+    - id: changes
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        DOCUMENTATION: ${{ inputs.documentation }}
+        EXCEPT: ${{ inputs.except }}
+      run: |
+        code=true
+        # Comparing two commits needs their trees only: the base is fetched alone, the checkout stays shallow.
+        if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]] && git fetch -q --depth=1 origin "$BASE" 2>/dev/null; then
+          files=$(git diff --name-only "$BASE" HEAD)
+          if [[ -n "$files" ]]; then
+            code=false
+            while IFS= read -r file; do
+              if [[ ! "$file" =~ $DOCUMENTATION ]] || [[ -n "$EXCEPT" && "$file" =~ $EXCEPT ]]; then
+                code=true
+                break
+              fi
+            done <<<"$files"
+          fi
+        fi
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+        if [[ "$code" == false ]]; then
+          echo "::notice::Documentation alone changed: the checks that read none of it are skipped."
+        fi
