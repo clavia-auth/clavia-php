@@ -18,4 +18,5 @@
 
     <file>src</file>
     <file>test</file>
+    <file>examples</file>
 </ruleset>
