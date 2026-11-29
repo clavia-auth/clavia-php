@@ -491,6 +491,26 @@ final class DpopTest extends TestCase
         );
     }
 
+    public function testEverySignatureVerifiesTheShortOnesIncluded(): void
+    {
+        // About one ES256 signature in 128 has an r or an s shorter than 32 bytes, which must be padded on the left
+        // (RFC 7518 §3.4). Two thousand proofs make missing one about one chance in six million.
+        $key = DpopKey::generate();
+        $now = $this->clock->now()->getTimestamp();
+        $seen = [];
+        for ($i = 0; $i < 2_000; ++$i) {
+            $checked = FakeProvider::checkProof(
+                $key->proof(RequestMethodInterface::METHOD_POST, FakeProvider::TOKEN, $now),
+                RequestMethodInterface::METHOD_POST,
+                FakeProvider::TOKEN,
+                $now,
+                null,
+                $seen,
+            );
+            self::assertSame($key->thumbprint(), $checked['jkt'] ?? null, 'proof ' . $i);
+        }
+    }
+
     public function testAProofNamesItsUrlWithoutQueryOrFragmentAndAFreshJti(): void
     {
         $key = DpopKey::generate();
