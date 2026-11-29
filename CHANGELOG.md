@@ -74,6 +74,27 @@ All notable changes to this package are recorded here. It follows
       `max_age`, a number of seconds (`400` otherwise), after which the ID token's `auth_time` must be that recent
       (OpenID Connect Core §3.1.3.7);
     - the callback ends the session the browser already had once the new one is made, so a step-up replaces it.
+  - **`Authentication::send()`** (#24), the PSR-18 counterpart of `@clavia-auth/core`'s `clavia.fetch()`: it sends
+    an API call through the SDK's PSR-18 client with the session's access token, refreshed first when due as
+    `accessToken()` does. The token goes as `Bearer`, or, when it is bound to the session's DPoP key, as `DPoP` with a
+    proof naming the call's method and URL (without query or fragment) and the token (`ath`); the call is sent once
+    more when the API asks for a nonce (`use_dpop_nonce`). An API asking for a stronger sign-in throws
+    `StepUpRequired`; any other answer comes back as it is. Without a session it returns null and sends nothing.
+  - **DPoP** (#24), RFC 9449, opt-in with `Settings::withDpop()` (`dpop`, off by default), for a client registered
+    with `dpop_bound_access_tokens`, as §2 _DPoP (application)_ says:
+    - each session gets an ES256 key of its own, a `DpopKey`, made at sign-in and sealed with the attempt
+      (`SignInAttempt::$dpopKey`) and then the session (`TokenSet::$dpopKey`): every process proves with the same key,
+      and it never leaves the server (no `var_dump()` shows it). Proofs are signed by the SDK's own code on
+      `ext-openssl`, never by the JOSE library;
+    - the pushed request carries a proof, which binds the code to the key (§10.1), or the authorization request a
+      `dpop_jkt` when the issuer has no pushed requests (§10); the token request, userinfo (with the token as `DPoP`,
+      and `ath`) and the refresh carry proofs too. A token answer must be `token_type` `DPoP` when a proof was sent
+      and `Bearer` otherwise: anything else is `provider_error`;
+    - a `use_dpop_nonce` answer (§8, §9) is followed once with the nonce it gives, never in a loop; the nonce is kept
+      per origin for the next proofs while the `Authentication` lives.
+
+    The sealed records gain the key (`dpopKey`, null without DPoP); a record without the member opens without a key.
+    `StepUpRequired::fromResponse()` reads challenges with the parser `send()` reads nonces with: no change.
   - **`RequireSession`**, a PSR-15 middleware: the request goes on with its `CurrentSession` as the attribute
     `RequireSession::ATTRIBUTE`, or the browser is sent `303` to `{base}/sign-in` with the page it asked for as
     `return_to` (`/` when that is not a local path).
@@ -81,7 +102,9 @@ All notable changes to this package are recorded here. It follows
   `Routes` and `RequireSession`, with the Redis stores (#23). The end-to-end tests drive it over HTTP through Clavia's
   own pages, at the release this package states and at `edge`: sign-in, a refresh past an access token's lifetime,
   twenty parallel `accessToken()` calls across two processes making one refresh, sign-out at Clavia, back-channel
-  logout when an operator ends the session, and a step-up with an authenticator app (`test/E2e/README.md`).
+  logout when an operator ends the session, and a step-up with an authenticator app (`test/E2e/README.md`). Its
+  `/api` calls the API through `send()`, and `CLAVIA_DPOP=1` turns DPoP on: a client registered with
+  `dpop_bound_access_tokens` signs in, refreshes and calls userinfo with tokens Clavia refuses as `Bearer` (#24).
 
     The cookies are `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`; over `http://localhost` in
     development, the same without the prefix and `Secure`.
