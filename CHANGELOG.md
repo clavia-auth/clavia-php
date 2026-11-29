@@ -146,9 +146,39 @@ All notable changes to this package are recorded here. It follows
 
     They need Redis 7.0 or later, standalone or Sentinel, not a Cluster, and a client with no serializer or prefix of
     its own.
+- `Clavia\Sdk\Management`, a client for Clavia's Management API (#3), generated from the document of the Clavia release
+  this package states (0.6.1), as clavia's `docs/design/sdks.md` §5.7 says:
+  - **`ManagementClient`**, one method per operation, grouped by tag: `$clavia->users()->create([...])`,
+    `$clavia->clients()->rotateSecret($clientId)`, `$clavia->roles()->listUsers($roleId)`. A method is its
+    `operationId` without its tag's noun, as in `@clavia-auth/core`; its arguments are the path parameters, then the
+    body, then the query. `ManagementClient::RELEASE` and `ManagementClient::SCOPES` say what it was made from;
+  - **`Schemas`**, every schema of the document as a Psalm array shape (`@psalm-import-type User from Schemas`), so a
+    body or an answer that does not fit fails static analysis. A sealed shape takes no field it does not name, as
+    the API refuses one;
+  - the base URL and the audience are taken as given, never worked out from the issuer. The base URL is held to the
+    issuer's rule (https; plain http only to this machine, in development) and ends with `/api/v1`. A path parameter
+    is percent-encoded into its segment, and refused when it is empty, `.` or `..`, before anything is sent. No
+    redirect is followed;
+  - **`ClientCredentials`**, the client's own token by client credentials (RFC 6749 §4.4) from the token endpoint
+    discovery names, `client_secret_basic` or `client_secret_post`, with the scopes asked for or none. It is kept
+    until a minute before it expires, in the `Discovery`'s PSR-16 cache so every process shares it. A `401` that
+    refuses the token takes a new one and the call is sent again, once; nothing else is retried. A refused client is
+    an `IssuerUnavailable` with its `errorCode` (`invalid_client`), as at every endpoint of the issuer;
+  - **`ManagementError`** joins the closed set as `ErrorKind::ManagementError`: the RFC 9457 problem document's
+    `status`, `type`, `title`, `detail` and `errors` (`ProblemDetail`: `pointer` or `parameter`, and `detail`); a
+    refused token's `errorCode` and `challenge`; a `429` or `503`'s `retryAfter`, in seconds; a null `status` when
+    nothing answered. Its message names the status and the code only, and failures are logged by operation, status
+    and code;
+  - bytes go and come as they are: `Binary` (a PSR-7 stream and its type) for a logo or a job's output, a string or
+    a stream for an import.
+
+  `composer contract` writes the client again from `contract/management-api.yaml`; `--fetch` downloads the stated
+  release's document first, and CI fails when the client and that document part.
 
 ### Changed
 
+- **`ErrorKind` has a fifth case, `ManagementError`.** A `match` over `$error->kind()` with no `default` needs an
+  arm for it.
 - **`web-token/jwt-library` 4.3 or later** is required (it was 4.1.11): 4.3 deprecates the APIs this package's
   tests used, and their replacements exist from 4.3 only. Nothing changes for an application.
 - **`IssuerUnavailable` carries the OAuth 2.0 `error` code of an error answer** (`errorCode`), when a form `POST` to the

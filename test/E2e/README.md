@@ -58,6 +58,11 @@ its own example:
   token and a proof; the same token sent as `Bearer` is refused (`401`). Its access token marked expired, `/api`
   refreshes with a proof by the same key, and the new token is bound and refused as `Bearer` too.
 
+`ManagementTest.php` drives `Clavia\Sdk\Management` against the stack, as clavia-js-core's
+`test/e2e/management.test.ts` does: the generated client, with its own token by client credentials as the seeded
+machine client, creates a user and lists it, and a second user with the same address (`409`), a body the document
+does not describe (`400`, naming the field) and a user that does not exist (`404`) come back as `ManagementError`s.
+
 The APIs, clients, people and roles are registered through the Management API, as the seeded machine client, under
 names of this run, and removed at the end. Machine clients are granted from Clavia's shell
 (`docker compose … exec php php bin/clavia clients:grant`), the only way a grant is written. People sign in
