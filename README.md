@@ -129,3 +129,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability privately, never 
 ## Licence
 
 BSD 3-Clause; see [LICENSE](LICENSE).
+
