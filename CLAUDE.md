@@ -1,0 +1,87 @@
+# CLAUDE.md
+
+Guidance for working in this repository: what it is for, the rules a change must keep, and how work
+moves through the backlog.
+
+This repository is the Clavia SDK for PHP: the Composer package `clavia-auth/clavia-php`, framework-free on
+PSR-7, PSR-15, PSR-17 and PSR-18, for PHP applications and APIs that use
+[Clavia](https://github.com/clavia-auth/clavia), an OAuth 2.1 / OpenID Connect authorization server. Its
+JavaScript counterparts are [core](https://github.com/clavia-auth/clavia-js-core),
+[Next.js](https://github.com/clavia-auth/clavia-js-next) and [Effect](https://github.com/clavia-auth/clavia-js-effect).
+
+**Status: the toolchain.** The SDKs are designed in clavia#224 (`docs/design/sdks.md` in clavia). This repository
+holds slices 9 to 11: the core and `Clavia\Sdk\Api` (#1, cut into #4 to #8), `Clavia\Sdk\Application` (#2) and
+`Clavia\Sdk\Management` (#3). The package and its toolchain are here (#4); the code follows in its own slices.
+
+## Working agreements
+
+- **Work goes through the backlog and pull requests.** Claude takes an issue, works on a branch, commits,
+  pushes and opens a pull request; the maintainer reviews and merges. Claude never merges, approves, or pushes
+  to `main`. The steps are skills in `.claude/skills/`: `ticket-pick`, `ticket-work`, `ticket-review`,
+  `ticket-triage`, `ticket-design`, `ticket-release`; `CONTRIBUTING.md` describes the board they move issues on.
+- **No attribution trailer or signature** in commit messages or pull request bodies.
+- The design in clavia's `docs/design/sdks.md` is the source of truth for the public surface; a change to it
+  goes through that document first.
+- **`composer check` is green before anything is proposed.**
+
+## What it covers
+
+Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
+
+- **`Clavia\Sdk\Api`**: access token checks for an API, a PSR-15 middleware: JWT access tokens (RFC 9068),
+  opaque ones by introspection (RFC 7662), the DPoP binding (RFC 9449 §7), RFC 6750 and RFC 9470 challenges, and
+  the protected resource metadata (RFC 9728).
+- **`Clavia\Sdk\Application`**: sign-in for a server-rendered application: the authorization code flow with PKCE,
+  pushed authorization requests (RFC 9126), the session on the server with refresh serialised, RP-initiated and
+  back-channel logout, step-up.
+- **`Clavia\Sdk\Management`**: a Management API client generated from clavia's `docs/openapi/management-api.yaml`.
+- Under all three, the core: the issuer's discovery and keys, and errors as a closed set.
+
+## Layout
+
+- `src/` is `Clavia\Sdk\` (PSR-4); `test/` is `Clavia\Sdk\Test\`. `test/Unit` runs everywhere, with no network and
+  no service.
+- `.docheader` is the header every PHP file starts with (`test/Unit/LicenseHeaderTest.php`, over `src`, `test`
+  and `examples`).
+- `.github/workflows/ci.yml` runs `composer check` on PHP 8.4 and 8.5, with the lowest and the highest
+  dependencies the ranges allow; `release.yml` turns a tag into a GitHub release once it is checked (Packagist
+  reads the tag itself); `board.yml` and `claude.yml` are the backlog's.
+
+## Rules
+
+- **Standards only.** OpenID Connect Core and Discovery, RFC 9126 (PAR), RFC 9449 (DPoP), RFC 9068 (JWT access
+  tokens), RFC 7662 (introspection), RFC 9470 (step-up), RFC 9728, Back-Channel Logout 1.0. The SDK configures
+  itself from the issuer and works with any conformant server; cite the section a non-obvious decision follows.
+- **PSR interfaces only at the edges**: PSR-7 and PSR-17 for messages, PSR-15 for middleware and handlers, PSR-18
+  for outbound HTTP, PSR-16 for caches, PSR-20 for the clock, PSR-3 for logs. No concrete HTTP client, message
+  implementation or framework in `src/`: those are dev dependencies and suggestions.
+- **Our own protocol code, small** (`sdks.md` §2, _Protocol layer (PHP)_): `web-token/jwt-library` verifies
+  signatures and reads JWKs, nothing more. A key is used only with its own algorithm, never the header's.
+- **Dependencies arrive with the code that needs them**, as ranges, never pinned; CI tests the lowest and the
+  highest of each.
+- **Server-side only, every outbound call to the issuer's endpoints**, over https (plain http to loopback only,
+  for development), following no redirect.
+- **Clavia's security invariants hold on the client side too**: PKCE (S256) always; issuers, audiences and
+  redirect URIs compared exactly; `aud` before any scope; a refresh token presented once; a DPoP proof's `htu`
+  from the configured URL, never `Host`.
+- **Nothing secret leaves**: no token, secret, code or proof in an exception message or a log line; a provider's
+  error text never reaches a page. Errors are logged by kind and code.
+- **Statuses and methods are named**: `Fig\Http\Message\StatusCodeInterface::STATUS_UNAUTHORIZED`, never `401`, and
+  `RequestMethodInterface::METHOD_POST`, never `'POST'`, in `src/` and the tests alike.
+- **PHP's functions are imported** with `use function`, in a block of their own below the class imports (PSR-12
+  §3), and called unqualified.
+- **PHP 8.4 and later**, `declare(strict_types=1)`, PSR-12 at 120 columns, Psalm level 1 with no baseline. Value
+  objects are `readonly`, built by named constructors that refuse an invalid value.
+- **Versions of its own.** `clavia-auth/clavia-php` follows Semantic Versioning apart from Clavia and the other SDKs
+  (`sdks.md` §2, _Versions_); each release states the oldest Clavia release it is tested against. Released when a
+  slice an application needs is merged, or when its issues of a milestone are closed (**ticket-release**); a
+  milestone names a Clavia release, not this package's version.
+- Document every public class, with an example; a breaking change is a minor version before 1.0, a major one
+  after, and `CHANGELOG.md` says what to do.
+
+## Definition of done
+
+1. The behaviour is covered by tests, including the refusals.
+2. `composer check` is green.
+3. Public classes are documented, and `CHANGELOG.md` says what changed under `[Unreleased]`.
+4. This file is updated when a rule, the layout or the scope changes.
