@@ -17,6 +17,8 @@ on the client side.
 ## Requirements
 
 - PHP 8.4 or later.
+- **Clavia 0.6.1 or later**: the oldest release it is tested against, end to end, beside Clavia's `edge`
+  ([`test/E2e`](test/E2e)). It speaks standards only, so any conformant server should do.
 - A PSR-7 and PSR-17 implementation and a PSR-18 client of your choice. The client must follow no redirect: the
   SDK treats a `3xx` from the issuer as a failure (Guzzle's `sendRequest()` follows none; Symfony's `Psr18Client`
   needs `max_redirects: 0`).
@@ -107,6 +109,9 @@ status and its `WWW-Authenticate` challenge: `insufficient_scope` (`403`) names 
 `insufficient_user_authentication` (`401`, RFC 9470) names the `acr_values` or `max_age` the client must come back
 with. Outside the middleware, `$verifier->verify($request, $requirements)` returns the `AccessToken` or throws a
 `TokenRefused`, whose `response()` is the answer to send.
+
+[`examples/api`](examples/api) is a whole API on it in one file, which the end-to-end tests drive against Clavia's
+stack.
 
 ## The other SDKs
 
