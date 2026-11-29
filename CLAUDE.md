@@ -13,7 +13,7 @@ JavaScript counterparts are [core](https://github.com/clavia-auth/clavia-js-core
 clavia). This repository holds slices 9 to 11: the core and `Clavia\Sdk\Api` (#1, cut into #4 to #8),
 `Clavia\Sdk\Application` (#2) and `Clavia\Sdk\Management` (#3). Here so far: the package and its toolchain (#4),
 the core's issuer, discovery, keys and errors (#5), the API's token checks (#6) and their DPoP binding (#7), and
-the example API with its end-to-end tests (#8); the rest follows in its own slices.
+the example API with its end-to-end tests (#8), released as 0.1.0; the rest follows in its own slices.
 
 ## Working agreements
 

@@ -5,55 +5,65 @@ All notable changes to this package are recorded here. It follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-29
+
+Tested against Clavia 0.6.1, the oldest release it supports, and Clavia's `edge`. The first release: access token
+checks for a PHP API, on PSR-7, PSR-15, PSR-17 and PSR-18. Sign-in for applications (`Clavia\Sdk\Application`)
+and the Management API client (`Clavia\Sdk\Management`) come in later releases.
+
 ### Added
 
-- The package, `clavia-auth/clavia-php`, for PHP 8.4 and later, with its toolchain: PHPCS, Psalm and PHPUnit, run
-  by CI on PHP 8.4 and 8.5 (the tests with the lowest dependencies too), and a release workflow for tags.
-- `Clavia\Sdk\Issuer`, the issuer the SDK is configured with: https, or plain http to `localhost`, `127.0.0.1` or
-  `[::1]` in `Environment::Development` only; `Issuer::fromEnvironment()` reads `CLAVIA_ISSUER`.
-- `Clavia\Sdk\Discovery`, the issuer's discovery document over PSR-18 and PSR-17: its `issuer` compared exactly,
-  kept in a PSR-16 cache (or in memory) for its `Cache-Control: max-age`, at most a day, an hour without one.
-- `Clavia\Sdk\KeySet`, the issuer's public signing keys by `kid`, fetched again after five minutes and on an unknown
-  `kid` at most once a minute; encryption keys, symmetric keys and keys with a private member are dropped.
-- Every call to the issuer goes to its https endpoints and follows no redirect; a `3xx`, another status than `200`
-  or a body that is not the JSON expected is an `IssuerUnavailable`, logged by endpoint, problem and status (PSR-3).
-- `Clavia\Sdk\ClaviaError`, the closed set of the SDK's errors, each with its `ErrorKind`.
-- `Clavia\Sdk\Api\RequireAccessToken`, a PSR-15 middleware for an API, and `Verifier`, which it checks with: a
-  `Bearer` token from the `Authorization` header only; a JWT (RFC 9068) verified with the issuer's key by `kid` and
-  that key's own algorithm, `typ` `at+jwt`, `iss` exact, `aud` before any scope, `exp` with a leeway of 30 seconds
-  (0 to 120); any other token by introspection (RFC 7662), `Introspection::asClient()`, kept only with
-  `cachedFor()` (at most 60 seconds). The route's `Requirements`: scopes (`403 insufficient_scope`), `acr` values
-  and a maximum age (`401 insufficient_user_authentication`, RFC 9470). A token bound to a key is refused as a
-  bearer token. The token reaches the handler as the `AccessToken::class` attribute.
-- `Clavia\Sdk\Api\TokenRefused`, each refusal with its `TokenRefusal`, rendering its own response: the status,
-  `WWW-Authenticate` with `error`, `scope`, `acr_values`, `max_age` and `resource_metadata`, and `no-store`.
-- `Clavia\Sdk\Api\ProtectedResourceMetadata`, a PSR-15 handler for `/.well-known/oauth-protected-resource`
-  (RFC 9728), naming the DPoP algorithms accepted.
-- The DPoP binding (RFC 9449 §7): `Authorization: DPoP` with exactly one `DPoP` proof, checked as Clavia checks its
-  own: `typ` `dpop+jwt`, ES256, EdDSA or RS256 (2048 bits or more) with a key of that type and no private member,
-  never PS256; `htm`; `htu` the API's configured URL with the request's path, normalised, never from `Host`; `iat`
-  at most 60 seconds old and 5 ahead; `ath`; the key's thumbprint the token's `cnf.jkt` (or the introspection's).
-  A bound token sent as `Bearer`, or an unbound one as `DPoP`, is `invalid_token`; a bad proof is
-  `invalid_dpop_proof`; both challenge with `DPoP` and its `algs`. No credentials challenge both schemes.
-- `Clavia\Sdk\ReplayCache`, the port each proof's `jti` is claimed in once per key, with
-  `Redis\RedisReplayCache` (`ext-redis`, `SET NX EX`), `InMemoryReplayCache::forDevelopment()`, and
-  `Testing\ReplayCacheContract`, the PHPUnit tests an application's own cache runs. A cache that cannot answer
-  refuses the request (`503`).
-- Dependencies: the PSR-7, PSR-15, PSR-16, PSR-17, PSR-18, PSR-20 and PSR-3 interfaces, `fig/http-message-util`,
-  `web-token/jwt-library` (4.1.11 and later: older releases carry security advisories) for JWKs and signatures,
-  and `ext-openssl`.
+- **`Clavia\Sdk\Api\RequireAccessToken`**, a PSR-15 middleware that lets a request through only with an access
+  token good for the API and for the route's `Requirements`. The token reaches the handler as the
+  `AccessToken::class` attribute. It checks through a `Verifier`, configured with the `Discovery`, the API's
+  `audience`, its public `url`, a `ReplayCache`, and optionally `Introspection` and a `leeway`:
+  - The token is read from the `Authorization` header only, as `Bearer` or `DPoP`, never from the query or the
+    body.
+  - A JWT (RFC 9068) is verified with the issuer's key by `kid`, and with that key's own algorithm, never the one
+    its header names. Then `typ` `at+jwt`, `iss` exactly the issuer, `aud` before any scope, and `exp` with the
+    leeway (30 seconds by default, 0 to 120).
+  - An opaque token is asked of the introspection endpoint (RFC 7662) with `Introspection::asClient()`. The answer
+    is kept only with `cachedFor()`, at most 60 seconds, for that API alone.
+  - A token bound to a key needs `DPoP` and its proof (RFC 9449 §7), checked as Clavia checks its own:
+    - ES256, EdDSA or RS256, never PS256;
+    - the request's method;
+    - the API's configured URL and the request's path, never the `Host` header;
+    - made at most 60 seconds ago and 5 ahead;
+    - the token's hash and the key the token is bound to;
+    - and its `jti` once.
 
-- `examples/api`, an API on the SDK alone under PHP's built-in server, and an end-to-end suite that drives it
-  against Clavia's stack (`composer test-e2e`, `.github/workflows/e2e.yml`), from the release `composer.json` states
-  (`extra.clavia.release`: 0.6.1, the oldest release tested against) and from `edge`. It accepts a JWT, an opaque
-  token and a DPoP-bound one; it refuses each with its challenge: a revoked token, a replayed proof, a bound token
-  as `Bearer`, another API's token, a tampered one, a missing scope, no credentials, and a person's one-factor
-  token once the API requires a second factor.
+    A bound token sent as `Bearer`, or an unbound one as `DPoP`, is refused.
+  - `Requirements::scopes()`, `->withAcr()` and `->withMaxAge()` say what a route needs: scopes
+    (`403 insufficient_scope`), and a sign-in level or a recent sign-in (`401 insufficient_user_authentication`,
+    RFC 9470), which is how an API asks for a step-up.
+- **`Clavia\Sdk\Api\TokenRefused`**: every refusal, with its `TokenRefusal`, renders its own response. That is the
+  status, `WWW-Authenticate` (`Bearer` or `DPoP` with its `algs`; `error`, `scope`, `acr_values`, `max_age`,
+  `resource_metadata`) and `Cache-Control: no-store`. An issuer that cannot be reached is a `503`, with no
+  challenge.
+- **`Clavia\Sdk\Api\ProtectedResourceMetadata`**, a PSR-15 handler for `/.well-known/oauth-protected-resource`
+  (RFC 9728), at `Verifier::metadataUrl()`.
+- **`Clavia\Sdk\Issuer`**: the one URL the SDK is configured with. It must be https, or plain http to
+  `localhost`, `127.0.0.1` or `[::1]` with `Environment::Development`. `Issuer::fromEnvironment()` reads
+  `CLAVIA_ISSUER`.
+- **`Clavia\Sdk\Discovery`**: the issuer's discovery document, with its `issuer` compared exactly. It is kept for its
+  `max-age`, at most a day, in the PSR-16 cache you give it (in memory otherwise).
+  - It takes a PSR-18 client, a PSR-17 request factory and stream factory, and optionally a cache, a PSR-20 clock and
+    a PSR-3 logger.
+  - Every call goes to the issuer's https endpoints and follows no redirect. Your client must not follow them
+    either: Guzzle's `sendRequest()` doesn't, Symfony's `Psr18Client` needs `max_redirects: 0`.
+- **`Clavia\Sdk\KeySet`** (`$discovery->keys()`): the issuer's public signing keys.
+  - On an unknown `kid` they are fetched again at most once a minute, so a key Clavia has rotated in is found.
+  - Keys held through an outage are used for a day at most.
+- **`Clavia\Sdk\ReplayCache`**: where each DPoP proof is claimed once. It comes with:
+  - `Redis\RedisReplayCache` (`ext-redis`) for production;
+  - `InMemoryReplayCache::forDevelopment()`;
+  - and `Testing\ReplayCacheContract`, the PHPUnit tests an application's own cache can run.
 
-### Changed
+  A cache that cannot answer refuses the request.
+- **`Clavia\Sdk\ClaviaError`**, the closed set of the SDK's errors, each with its `ErrorKind`. No message or log
+  line carries a token, a secret or a proof. Failures at the issuer are logged by endpoint, problem and status.
+- **`examples/api`**, a whole API on the SDK under PHP's built-in server, which the end-to-end tests drive against
+  Clavia's stack.
 
-- `Api\Verifier` takes a `ReplayCache` after the API's URL: any client registered for DPoP gets bound tokens.
-- `Discovery` takes a PSR-17 stream factory after the request factory: the SDK posts forms to the issuer
-  (introspection, and later the token endpoint). Pass the same factory twice when it is both, as most are.
-
-[Unreleased]: https://github.com/clavia-auth/clavia-php/commits/main
+[Unreleased]: https://github.com/clavia-auth/clavia-php/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/clavia-auth/clavia-php/releases/tag/v0.1.0
