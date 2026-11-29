@@ -12,8 +12,8 @@ JavaScript counterparts are [core](https://github.com/clavia-auth/clavia-js-core
 **Status: the core and `Clavia\Sdk\Api`.** The SDKs are designed in clavia#224 (`docs/design/sdks.md` in
 clavia). This repository holds slices 9 to 11: the core and `Clavia\Sdk\Api` (#1, cut into #4 to #8),
 `Clavia\Sdk\Application` (#2) and `Clavia\Sdk\Management` (#3). Here so far: the package and its toolchain (#4),
-the core's issuer, discovery, keys and errors (#5), the API's token checks (#6) and their DPoP binding (#7); the
-rest follows in its own slices.
+the core's issuer, discovery, keys and errors (#5), the API's token checks (#6) and their DPoP binding (#7), and
+the example API with its end-to-end tests (#8); the rest follows in its own slices.
 
 ## Working agreements
 
@@ -47,6 +47,9 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   `src/Internal` is the SDK's own (`@psalm-internal Clavia\Sdk`), not public surface: every call to the issuer goes
   through `Internal\IssuerHttp`, every signed token the SDK reads through `Internal\Jws`, every DPoP proof through
   `Internal\DpopProof`.
+- `examples/api` is an API on the SDK alone, under PHP's built-in server; `test/E2e` drives it against Clavia's
+  end-to-end stack (`composer test-e2e`, test/E2e/README.md), which `.github/workflows/e2e.yml` starts from the release
+  `composer.json` states (`extra.clavia.release`) and from `edge`. PHPCS and Psalm cover `examples` too.
 - `src/Redis` holds the adapters on `ext-redis`; `src/Testing` the contracts published for an application's own
   adapters (`ReplayCacheContract`), which the SDK's own run too. `test/Redis` runs them against a real Redis at
   `CLAVIA_TEST_REDIS` (`composer test-redis`; CI starts a Redis service): `composer check` needs no service.

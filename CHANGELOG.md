@@ -43,6 +43,13 @@ All notable changes to this package are recorded here. It follows
   `web-token/jwt-library` (4.1.11 and later: older releases carry security advisories) for JWKs and signatures,
   and `ext-openssl`.
 
+- `examples/api`, an API on the SDK alone under PHP's built-in server, and an end-to-end suite that drives it
+  against Clavia's stack (`composer test-e2e`, `.github/workflows/e2e.yml`), from the release `composer.json` states
+  (`extra.clavia.release`: 0.6.1, the oldest release tested against) and from `edge`. It accepts a JWT, an opaque
+  token and a DPoP-bound one; it refuses each with its challenge: a revoked token, a replayed proof, a bound token
+  as `Bearer`, another API's token, a tampered one, a missing scope, no credentials, and a person's one-factor
+  token once the API requires a second factor.
+
 ### Changed
 
 - `Api\Verifier` takes a `ReplayCache` after the API's URL: any client registered for DPoP gets bound tokens.
