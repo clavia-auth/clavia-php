@@ -28,7 +28,9 @@ use function substr;
  *
  * - `GET {base}/sign-in?return_to=/path`: {@see Authentication::beginSignIn()};
  * - `GET {base}/callback`: {@see Authentication::completeSignIn()}, the redirect URI to register,
- *   `{appUrl}{base}/callback`.
+ *   `{appUrl}{base}/callback`;
+ * - `POST {base}/sign-out`: {@see Authentication::signOut()}, from a form of the application's own pages. There is
+ *   no `GET` sign-out: an image tag on any site could fire one (`405`).
  *
  * Any other path answers `404`, and another method on a route `405`, so an application can mount it on `{base}/*`
  * alone and leave everything else to its own routes.
@@ -43,12 +45,13 @@ use function substr;
 final readonly class Routes implements RequestHandlerInterface
 {
     /**
-     * Each route under `base`, and the one method it answers. Sign-out (`POST sign-out`) and back-channel logout
-     * (`POST backchannel-logout`) join them with their own slices.
+     * Each route under `base`, and the one method it answers. Back-channel logout (`POST backchannel-logout`) joins
+     * them with its own slice.
      */
     private const array ROUTES = [
         'sign-in' => RequestMethodInterface::METHOD_GET,
         'callback' => RequestMethodInterface::METHOD_GET,
+        'sign-out' => RequestMethodInterface::METHOD_POST,
     ];
 
     public function __construct(private Authentication $authentication)
@@ -75,6 +78,7 @@ final readonly class Routes implements RequestHandlerInterface
 
         return match ($route) {
             'sign-in' => $this->authentication->beginSignIn($request),
+            'sign-out' => $this->authentication->signOut($request),
             default => $this->authentication->completeSignIn($request),
         };
     }
