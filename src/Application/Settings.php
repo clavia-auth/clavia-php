@@ -48,7 +48,11 @@ use const PHP_URL_SCHEME;
  * - `absoluteLifetime`: how long a session lasts at most, 7 days by default, 5 minutes to 90 days.
  * - `idleLifetime`: how long it lasts unused, 1 day by default, 1 minute to `absoluteLifetime`. Left at its default,
  *   it is never longer than `absoluteLifetime`: a session of an hour is one of an hour unused too.
- * - `base`: where {@see Routes} serves its paths, `/auth` by default (`/auth/sign-in`, `/auth/callback`).
+ * - `base`: where {@see Routes} serves its paths, `/auth` by default (`/auth/sign-in`, `/auth/callback`,
+ *   `/auth/sign-out`).
+ * - `signedOutPath`: where the browser lands once signed out, `/` by default: `appUrl` + this path is the
+ *   `post_logout_redirect_uri` sent to the issuer, to be registered as one of the client's post-logout redirect URIs
+ *   (OpenID Connect RP-Initiated Logout 1.0 §3).
  *
  * {@see Settings::fromEnvironment()} reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`,
  * `CLAVIA_APP_URL` and `CLAVIA_SESSION_KEY`; nothing else reads the environment.
@@ -59,7 +63,8 @@ use const PHP_URL_SCHEME;
  * $settings = Settings::fromEnvironment()
  *     ->withAudience('https://reports.example.com')
  *     ->withAbsoluteLifetime(86_400)
- *     ->withIdleLifetime(2 * 3_600);
+ *     ->withIdleLifetime(2 * 3_600)
+ *     ->withSignedOutPath('/goodbye');
  *
  * $settings = Settings::of(
  *     Issuer::fromUrl('https://auth.example.com'),
@@ -88,6 +93,8 @@ final readonly class Settings
 
     public const string DEFAULT_BASE = '/auth';
 
+    public const string DEFAULT_SIGNED_OUT_PATH = '/';
+
     /** An OAuth 2.0 scope token (RFC 6749 §3.3). */
     private const string SCOPE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/D';
 
@@ -110,6 +117,7 @@ final readonly class Settings
         public int $absoluteLifetime,
         public string $base,
         private ?int $idle,
+        public string $signedOutPath,
     ) {
         $this->idleLifetime = $idle ?? min(self::DEFAULT_IDLE_LIFETIME, $absoluteLifetime);
     }
@@ -145,6 +153,7 @@ final readonly class Settings
             self::DEFAULT_ABSOLUTE_LIFETIME,
             self::DEFAULT_BASE,
             null,
+            self::DEFAULT_SIGNED_OUT_PATH,
         );
     }
 
@@ -257,6 +266,32 @@ final readonly class Settings
         return $this->with(base: $trimmed);
     }
 
+    /**
+     * Where the browser lands once signed out, a local path as a return path is ({@see ReturnTo}): `/` then
+     * neither `/` nor `\`, and no control character.
+     *
+     * @throws InvalidArgumentException when \$path is not a local path, such as `/goodbye`
+     */
+    public function withSignedOutPath(string $path): self
+    {
+        try {
+            $local = ReturnTo::fromPath($path);
+        } catch (InvalidArgumentException) {
+            throw new InvalidArgumentException('signedOutPath is a local path, such as /.');
+        }
+
+        return $this->with(signedOutPath: $local->path);
+    }
+
+    /**
+     * Where the issuer sends the browser once signed out there too: `{appUrl}{signedOutPath}`, the
+     * `post_logout_redirect_uri` to register as the client's.
+     */
+    public function signedOutUrl(): string
+    {
+        return $this->appUrl . $this->signedOutPath;
+    }
+
     /** Where the issuer sends the browser back: `{appUrl}{base}/callback`, to be registered as the client's. */
     public function redirectUri(): string
     {
@@ -295,6 +330,7 @@ final readonly class Settings
             'absoluteLifetime' => $this->absoluteLifetime,
             'idleLifetime' => $this->idleLifetime,
             'base' => $this->base,
+            'signedOutPath' => $this->signedOutPath,
         ];
     }
 
@@ -305,6 +341,7 @@ final readonly class Settings
         ?int $absoluteLifetime = null,
         ?string $base = null,
         ?int $idle = null,
+        ?string $signedOutPath = null,
     ): self {
         return new self(
             $this->issuer,
@@ -318,6 +355,7 @@ final readonly class Settings
             $absoluteLifetime ?? $this->absoluteLifetime,
             $base ?? $this->base,
             $idle ?? $this->idle,
+            $signedOutPath ?? $this->signedOutPath,
         );
     }
 
