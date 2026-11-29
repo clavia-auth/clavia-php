@@ -12,9 +12,11 @@ declare(strict_types=1);
 namespace Clavia\Sdk\Test\E2e;
 
 use Clavia\Sdk\Application\Handle;
+use Clavia\Sdk\Application\Session;
 use Clavia\Sdk\Application\SessionKeys;
 use Clavia\Sdk\Application\Settings;
 use Clavia\Sdk\Application\TokenSet;
+use Clavia\Sdk\Internal\Base64Url;
 use Clavia\Sdk\Internal\Sealing;
 use Clavia\Sdk\Redis\RedisSessionStore;
 use Fig\Http\Message\RequestMethodInterface;
@@ -35,10 +37,12 @@ use function array_map;
 use function array_unique;
 use function array_values;
 use function bin2hex;
+use function count;
 use function explode;
 use function implode;
 use function in_array;
 use function is_array;
+use function is_string;
 use function json_decode;
 use function parse_str;
 use function parse_url;
@@ -61,8 +65,9 @@ use const PHP_URL_QUERY;
  *
  * It signs in; refreshes an access token past its lifetime; makes one refresh for twenty calls at once across two
  * processes, and the session survives; signs out at Clavia; ends the session when an operator ends the person's at
- * Clavia (back-channel logout); and steps up when an API whose `mfa_policy` is `required` asks for a second factor,
- * setting up an authenticator app for a person of its own.
+ * Clavia (back-channel logout); steps up when an API whose `mfa_policy` is `required` asks for a second factor,
+ * setting up an authenticator app for a person of its own; and, with DPoP on, signs in, refreshes and calls userinfo
+ * through `send()` with tokens bound to the session's key, which Clavia refuses as `Bearer`.
  */
 final class AppTest extends TestCase
 {
@@ -322,6 +327,68 @@ final class AppTest extends TestCase
     }
 
     /**
+     * DPoP, as clavia-js-core's `test/e2e/dpop.test.ts`: a client registered with `dpop_bound_access_tokens`, whose
+     * every token request Clavia refuses without a proof, signs in with `dpop` on, calls userinfo through `send()`
+     * with its bound token (`/api`), refreshes, and calls it again; the token sent as `Bearer` is refused each time.
+     */
+    public function testSignsInRefreshesAndCallsUserinfoWithATokenBoundToTheSessionsKey(): void
+    {
+        $management = self::management();
+        $port = BuiltInServer::freePort();
+        $appUrl = sprintf('http://localhost:%d', $port);
+        $sessionKey = SessionKeys::generate();
+        [$clientId, $secret] = $management->webApplication('PHP app e2e DPoP ' . self::$run, $appUrl, dpop: true);
+        $stack = new Browser(self::$stack);
+        $document = $stack->request(
+            RequestMethodInterface::METHOD_GET,
+            Stack::ISSUER . '/.well-known/openid-configuration',
+        );
+        /** @var mixed $discovery */
+        $discovery = json_decode((string) $document->getBody(), true, 16, JSON_THROW_ON_ERROR);
+        /** @var mixed $userinfo */
+        $userinfo = is_array($discovery) ? ($discovery['userinfo_endpoint'] ?? null) : null;
+        if (!is_string($userinfo)) {
+            throw new RuntimeException('Discovery names no userinfo endpoint.');
+        }
+        self::$examples[] = new ExampleApp(self::$stack, $appUrl, $port, [
+            'CLAVIA_CLIENT_ID' => $clientId,
+            'CLAVIA_CLIENT_SECRET' => $secret,
+            'CLAVIA_SESSION_KEY' => $sessionKey,
+            'CLAVIA_DPOP' => '1',
+            // /api calls userinfo with the session's bound token, through send().
+            'CLAVIA_EXAMPLE_API' => $userinfo,
+        ]);
+        $who = self::person();
+        $browser = new Browser(self::$stack, [$appUrl]);
+
+        $this->signIn($browser, $appUrl, $who);
+        $handle = (string) $browser->cookie(self::SESSION_COOKIE, $appUrl);
+        $before = $this->stored($sessionKey, $handle)->tokens;
+        self::assertNotNull($before->dpopKey, 'the session holds its key');
+        self::assertBound($before);
+
+        $api = $browser->request(RequestMethodInterface::METHOD_GET, $appUrl . '/api');
+        self::assertStringContainsString('The API answered 200.', (string) $api->getBody(), $this->explain());
+        $bearer = $stack->request(RequestMethodInterface::METHOD_GET, $userinfo, [
+            'headers' => ['Authorization' => 'Bearer ' . $before->accessToken],
+        ]);
+        self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $bearer->getStatusCode(), 'refused as Bearer');
+
+        // A refresh with a proof by the same key, through send(): the new token is bound too.
+        $this->expireAccessToken($handle, $sessionKey);
+        $api = $browser->request(RequestMethodInterface::METHOD_GET, $appUrl . '/api');
+        self::assertStringContainsString('The API answered 200.', (string) $api->getBody(), $this->explain());
+        $after = $this->stored($sessionKey, $handle)->tokens;
+        self::assertNotSame($before->accessToken, $after->accessToken);
+        self::assertSame($before->dpopKey->privateJwk(), $after->dpopKey?->privateJwk());
+        self::assertBound($after);
+        $bearer = $stack->request(RequestMethodInterface::METHOD_GET, $userinfo, [
+            'headers' => ['Authorization' => 'Bearer ' . $after->accessToken],
+        ]);
+        self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $bearer->getStatusCode(), 'refused as Bearer');
+    }
+
+    /**
      * Signs \$who in from the application's sign-in route, through Clavia's pages, and back to \$returnTo: the
      * sign-in's first response and the callback's.
      *
@@ -368,14 +435,11 @@ final class AppTest extends TestCase
      * Makes the session's access token expire now, as if its lifetime had passed: the test holds the session key,
      * as the application does. Clavia's token is untouched; the refresh that follows is real.
      */
-    private function expireAccessToken(string $handle): void
+    private function expireAccessToken(string $handle, ?string $sessionKey = null): void
     {
-        $keys = SessionKeys::fromKeys([self::$sessionKey]);
+        $keys = SessionKeys::fromKeys([$sessionKey ?? self::$sessionKey]);
         $key = self::digest($handle);
-        $store = new RedisSessionStore(self::$redis);
-        $sealed = $store->read($key) ?? throw new RuntimeException('The session is not in Redis.');
-        $session = Sealing::openSession($keys, $key, $sealed)
-            ?? throw new RuntimeException('The session does not open.');
+        $session = $this->stored($sessionKey ?? self::$sessionKey, $handle);
         $tokens = $session->tokens;
         $expired = $session->withTokens(TokenSet::issued(
             $tokens->accessToken,
@@ -383,8 +447,38 @@ final class AppTest extends TestCase
             $tokens->refreshToken,
             $tokens->idToken,
             $tokens->scopes,
+            $tokens->dpopKey,
         ));
-        $store->save($key, Sealing::sealSession($keys, $key, $expired), Settings::DEFAULT_IDLE_LIFETIME);
+        (new RedisSessionStore(self::$redis))
+            ->save($key, Sealing::sealSession($keys, $key, $expired), Settings::DEFAULT_IDLE_LIFETIME);
+    }
+
+    /** The session \$handle names, opened with \$sessionKey: the test holds it, as the application does. */
+    private function stored(string $sessionKey, string $handle): Session
+    {
+        $key = self::digest($handle);
+        $sealed = (new RedisSessionStore(self::$redis))->read($key)
+            ?? throw new RuntimeException('The session is not in Redis.');
+
+        return Sealing::openSession(SessionKeys::fromKeys([$sessionKey]), $key, $sealed)
+            ?? throw new RuntimeException('The session does not open.');
+    }
+
+    /**
+     * The access token, when it is a JWT, names the session key's thumbprint as `cnf.jkt` (RFC 9449 §6.1); an opaque
+     * one is shown bound by Clavia's refusal of it as `Bearer`.
+     */
+    private static function assertBound(TokenSet $tokens): void
+    {
+        $parts = explode('.', $tokens->accessToken);
+        if (count($parts) !== 3) {
+            return;
+        }
+        /** @var mixed $claims */
+        $claims = json_decode((string) Base64Url::decode($parts[1]), true, 16, JSON_THROW_ON_ERROR);
+        /** @var mixed $cnf */
+        $cnf = is_array($claims) ? ($claims['cnf'] ?? null) : null;
+        self::assertSame($tokens->dpopKey?->thumbprint(), is_array($cnf) ? ($cnf['jkt'] ?? null) : null);
     }
 
     /** A person who signs in with a password, under a name no other run uses; removed after the run. */

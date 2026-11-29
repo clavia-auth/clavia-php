@@ -23,6 +23,7 @@ use Jose\Component\Signature\Algorithm\HS256;
 use Jose\Component\Signature\Algorithm\PS256;
 use Jose\Component\Signature\Algorithm\RS256;
 use Jose\Component\Signature\JWSBuilder;
+use Jose\Component\Signature\JWSVerifier;
 use Jose\Component\Signature\Serializer\CompactSerializer;
 use LogicException;
 use Nyholm\Psr7\Factory\Psr17Factory;
@@ -34,16 +35,23 @@ use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 use stdClass;
+use Throwable;
 
+use function abs;
 use function array_filter;
+use function array_key_exists;
 use function base64_decode;
 use function base64_encode;
 use function bin2hex;
+use function count;
 use function explode;
 use function hash;
 use function http_build_query;
 use function in_array;
+use function is_array;
+use function is_int;
 use function is_string;
+use function json_decode;
 use function json_encode;
 use function parse_str;
 use function parse_url;
@@ -58,6 +66,7 @@ use function urldecode;
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_SLASHES;
 use const PHP_QUERY_RFC3986;
+use const PHP_URL_HOST;
 use const PHP_URL_PATH;
 use const PHP_URL_QUERY;
 
@@ -68,6 +77,12 @@ use const PHP_URL_QUERY;
  * is never sent there in a test), signing with the keys of {@see Tokens}. It checks what a real one would
  * (client authentication, PKCE S256, the redirect URI, codes used once), and can be told to answer wrongly, so each
  * check the SDK makes is tested against an attack.
+ *
+ * And DPoP (RFC 9449), as Clavia runs it for a client registered with `dpop_bound_access_tokens`: proofs checked at
+ * the pushed request, the token endpoint and userinfo ({@see FakeProvider::checkProof()}), the code bound to the key
+ * of the pushed request's proof (or to `dpop_jkt`, §10), access tokens bound to the token request's key (`cnf.jkt`,
+ * answered as `token_type` `DPoP`), a bound token refused as `Bearer`, and nonces demanded when the test sets one
+ * (`use_dpop_nonce`, §8 and §9). Requests to {@see FakeProvider::API} go to the test's {@see FakeProvider::$api}.
  */
 final class FakeProvider implements ClientInterface
 {
@@ -84,6 +99,9 @@ final class FakeProvider implements ClientInterface
     public const string JWKS = self::ISSUER . '/.well-known/jwks.json';
     public const string REVOKE = self::ISSUER . '/oauth2/revoke';
     public const string END_SESSION = self::ISSUER . '/logout';
+
+    /** An API the application calls with its access token ({@see FakeProvider::$api}). */
+    public const string API = 'https://api.example.test/reports';
 
     /** @var list<array{method: string, url: string, headers: array<array-key, array<array-key, string>>, form: array<array-key, mixed>}> */
     public array $requests = [];
@@ -144,6 +162,41 @@ final class FakeProvider implements ClientInterface
 
     /** @var array<string, mixed> members over the pushed requests' answers (a null removes one) */
     public array $parAnswer = [];
+
+    /** Whether a token request without a DPoP proof is refused (`invalid_dpop_proof`), as `dpop_bound_access_tokens`. */
+    public bool $requireDpop = false;
+
+    /**
+     * The nonce every proof must carry (RFC 9449 §8, §9), or null for none: a proof without it is answered
+     * `use_dpop_nonce` with it in `DPoP-Nonce`.
+     */
+    public ?string $dpopNonce = null;
+
+    /** The nonce userinfo asks for instead of {@see FakeProvider::$dpopNonce}, as a resource of its own (§9). */
+    public ?string $resourceNonce = null;
+
+    /** Whether each `use_dpop_nonce` answer gives a new nonce: a proof can then never carry the current one. */
+    public bool $rotateNonce = false;
+
+    /** The key thumbprint the next tokens are bound to instead of the proof's: another key's; null for the proof's. */
+    public ?string $bindTo = null;
+
+    /**
+     * Every DPoP proof checked, where it was sent and what it said, refused ones included: `header` and `claims` as
+     * sent, `refused` the reason, or null.
+     *
+     * @var list<array{url: string, header: array<array-key, mixed>, claims: array<array-key, mixed>, refused: ?string}>
+     */
+    public array $proofs = [];
+
+    /** @var (Closure(RequestInterface): ResponseInterface)|null what answers at {@see FakeProvider::API}; else `200` */
+    public ?Closure $api = null;
+
+    /** @var array<string, true> the proofs' `jti`s seen, by key */
+    private array $jtis = [];
+
+    /** @var array<string, string> the key thumbprint each live access token is bound to */
+    private array $bound = [];
 
     /** @var array<string, array<array-key, mixed>> */
     private array $pushed = [];
@@ -320,6 +373,9 @@ final class FakeProvider implements ClientInterface
             throw new class ('The network is down.') extends RuntimeException implements ClientExceptionInterface {
             };
         }
+        if ($request->getUri()->getHost() === (string) parse_url(self::API, PHP_URL_HOST)) {
+            return $this->api === null ? $this->json(['reports' => []]) : ($this->api)($request);
+        }
 
         return match ($request->getMethod() . ' ' . $url) {
             'GET ' . self::DISCOVERY => $this->json($this->discoveryDocument(), StatusCodeInterface::STATUS_OK, [
@@ -368,7 +424,15 @@ final class FakeProvider implements ClientInterface
         if (!$this->authenticated($request, $form)) {
             return $this->oauthError('invalid_client', StatusCodeInterface::STATUS_UNAUTHORIZED);
         }
+        $proof = $this->proofAt($request, self::PAR, null);
+        if ($proof instanceof ResponseInterface) {
+            return $proof;
+        }
         unset($form['client_secret']);
+        // The pushed request's proof binds the code to its key, as dpop_jkt would (RFC 9449 §10.1).
+        if ($proof !== null) {
+            $form['dpop_jkt'] = $proof;
+        }
         $requestUri = 'urn:ietf:params:oauth:request_uri:' . bin2hex(random_bytes(16));
         $this->pushed[$requestUri] = $form;
 
@@ -384,6 +448,13 @@ final class FakeProvider implements ClientInterface
         if (!$this->authenticated($request, $form)) {
             return $this->oauthError('invalid_client', StatusCodeInterface::STATUS_UNAUTHORIZED);
         }
+        $proof = $this->proofAt($request, self::TOKEN, null);
+        if ($proof instanceof ResponseInterface) {
+            return $proof;
+        }
+        if ($proof === null && $this->requireDpop) {
+            return $this->oauthError('invalid_dpop_proof');
+        }
         if ($this->tokenError !== null) {
             ['error' => $error, 'status' => $status] = $this->tokenError;
             $this->tokenError = null;
@@ -391,7 +462,7 @@ final class FakeProvider implements ClientInterface
             return $this->oauthError($error, $status);
         }
         if (($form['grant_type'] ?? null) === 'refresh_token') {
-            return $this->refresh((string) ($form['refresh_token'] ?? ''));
+            return $this->refresh((string) ($form['refresh_token'] ?? ''), $proof);
         }
         if (($form['grant_type'] ?? null) !== 'authorization_code') {
             return $this->oauthError('unsupported_grant_type');
@@ -406,18 +477,22 @@ final class FakeProvider implements ClientInterface
         if ($challenge !== ($grant['code_challenge'] ?? null)) {
             return $this->oauthError('invalid_grant');
         }
+        // A code bound to a key is redeemed with a proof by that key only (RFC 9449 §10).
+        if (isset($grant['dpop_jkt']) && $grant['dpop_jkt'] !== $proof) {
+            return $this->oauthError('invalid_dpop_proof');
+        }
 
         $scope = (string) ($grant['scope'] ?? 'openid');
         $refreshToken = $this->newRefreshToken($scope, bin2hex(random_bytes(8)));
 
-        return $this->tokens($scope, $refreshToken, $this->issueIdToken($grant));
+        return $this->tokens($scope, $refreshToken, $this->issueIdToken($grant), $proof);
     }
 
     /**
      * The refresh token grant (RFC 6749 §6), as Clavia runs it: a refresh token is spent on its use, and one
      * presented again revokes its whole family (RFC 9700 §4.14.2).
      */
-    private function refresh(string $presented): ResponseInterface
+    private function refresh(string $presented, ?string $jkt): ResponseInterface
     {
         ++$this->refreshes;
         if ($this->suspendRefresh && Fiber::getCurrent() !== null) {
@@ -438,7 +513,12 @@ final class FakeProvider implements ClientInterface
             $refreshToken = $this->newRefreshToken($known['scope'], $known['family']);
         }
 
-        return $this->tokens($known['scope'], $refreshToken, $this->refreshIdToken ? $this->issueIdToken([]) : null);
+        return $this->tokens(
+            $known['scope'],
+            $refreshToken,
+            $this->refreshIdToken ? $this->issueIdToken([]) : null,
+            $jkt,
+        );
     }
 
     /**
@@ -479,18 +559,25 @@ final class FakeProvider implements ClientInterface
         return $refreshToken;
     }
 
-    /** A token answer with a new access token, and what else is given, under the test's \$tokenAnswer. */
-    private function tokens(string $scope, ?string $refreshToken, ?string $idToken): ResponseInterface
+    /**
+     * A token answer with a new access token, and what else is given, under the test's \$tokenAnswer. With \$jkt (the
+     * request's proof's key), the access token is bound to it, or to {@see FakeProvider::$bindTo}: `token_type`
+     * `DPoP` (RFC 9449 §5).
+     */
+    private function tokens(string $scope, ?string $refreshToken, ?string $idToken, ?string $jkt): ResponseInterface
     {
         $accessToken = 'at_' . bin2hex(random_bytes(16));
         $this->accessTokens[$accessToken] = (string) $this->person['sub'];
+        if ($jkt !== null) {
+            $this->bound[$accessToken] = $this->bindTo ?? $jkt;
+        }
         $this->secrets[] = $accessToken;
         if ($idToken !== null) {
             $this->secrets[] = $idToken;
         }
         $answer = ($this->tokenAnswer ?? []) + [
             'access_token' => $accessToken,
-            'token_type' => 'Bearer',
+            'token_type' => $jkt === null ? 'Bearer' : 'DPoP',
             'expires_in' => 300,
             'refresh_token' => $refreshToken,
             'scope' => $scope,
@@ -508,11 +595,30 @@ final class FakeProvider implements ClientInterface
     private function userinfoAnswer(RequestInterface $request): ResponseInterface
     {
         $authorization = $request->getHeaderLine('Authorization');
-        $token = str_starts_with($authorization, 'Bearer ') ? substr($authorization, 7) : '';
+        [$scheme, $token] = explode(' ', $authorization, 2) + [1 => ''];
         if (!isset($this->accessTokens[$token])) {
             return $this->json(['error' => 'invalid_token'], StatusCodeInterface::STATUS_UNAUTHORIZED, [
                 'WWW-Authenticate' => 'Bearer error="invalid_token"',
             ]);
+        }
+        // A bound token is taken as DPoP only, with a proof by its key naming it (RFC 9449 §7.1); one that is not,
+        // as Bearer only.
+        $jkt = $this->bound[$token] ?? null;
+        if ($jkt === null ? $scheme !== 'Bearer' : $scheme !== 'DPoP') {
+            return $this->json(['error' => 'invalid_token'], StatusCodeInterface::STATUS_UNAUTHORIZED, [
+                'WWW-Authenticate' => ($jkt === null ? 'Bearer' : 'DPoP') . ' error="invalid_token"',
+            ]);
+        }
+        if ($jkt !== null) {
+            $proof = $this->proofAt($request, self::USERINFO, $token);
+            if ($proof instanceof ResponseInterface) {
+                return $proof;
+            }
+            if ($proof !== $jkt) {
+                return $this->json(['error' => 'invalid_dpop_proof'], StatusCodeInterface::STATUS_UNAUTHORIZED, [
+                    'WWW-Authenticate' => 'DPoP error="invalid_dpop_proof"',
+                ]);
+            }
         }
         $answer = ($this->userinfo ?? []) + $this->person;
         $this->userinfo = null;
@@ -557,6 +663,138 @@ final class FakeProvider implements ClientInterface
             $key,
             $alg,
         );
+    }
+
+    /**
+     * Checks a DPoP proof as a server does (RFC 9449 §4.3): one compact JWS, `typ` `dpop+jwt`, ES256 with a public
+     * P-256 key in `jwk` and no private member, signed by that key; `htm` \$method and `htu` \$url exactly; `iat`
+     * within a minute of \$now; `ath` the hash of \$accessToken when one goes with it, and none otherwise; a `jti`
+     * not in \$seen, which then is. The key's RFC 7638 thumbprint, with the proof's header and claims; or why it is
+     * refused.
+     *
+     * @param array<string, true> $seen
+     * @return array{jkt?: string, refused?: string, header: array<array-key, mixed>, claims: array<array-key, mixed>}
+     */
+    public static function checkProof(
+        string $proof,
+        string $method,
+        string $url,
+        int $now,
+        ?string $accessToken,
+        array &$seen,
+    ): array {
+        $parts = explode('.', $proof);
+        /** @var mixed $header */
+        $header = json_decode(base64_decode(strtr($parts[0], '-_', '+/')), true);
+        /** @var mixed $claims */
+        $claims = json_decode(base64_decode(strtr($parts[1] ?? '', '-_', '+/')), true);
+        $header = is_array($header) ? $header : [];
+        $claims = is_array($claims) ? $claims : [];
+        $refused = static fn (string $why): array => ['refused' => $why, 'header' => $header, 'claims' => $claims];
+        /** @var mixed $jwk */
+        $jwk = $header['jwk'] ?? null;
+        if (
+            count($parts) !== 3
+            || ($header['typ'] ?? null) !== 'dpop+jwt'
+            || ($header['alg'] ?? null) !== 'ES256'
+            || !is_array($jwk)
+            || ($jwk['kty'] ?? null) !== 'EC'
+            || ($jwk['crv'] ?? null) !== 'P-256'
+            || isset($jwk['d'])
+        ) {
+            return $refused('header');
+        }
+        /** @var array<string, mixed> $jwk */
+        $key = new JWK($jwk);
+        try {
+            $jws = (new CompactSerializer())->unserialize($proof);
+            $signed = (new JWSVerifier(new AlgorithmManager([new ES256()])))->verifyWithKey($jws, $key, 0);
+        } catch (Throwable) {
+            $signed = false;
+        }
+        if (!$signed) {
+            return $refused('signature');
+        }
+        $jti = $claims['jti'] ?? null;
+        $iat = $claims['iat'] ?? null;
+        if (($claims['htm'] ?? null) !== $method || ($claims['htu'] ?? null) !== $url) {
+            return $refused('htm or htu');
+        }
+        if (!is_int($iat) || abs($now - $iat) > 60) {
+            return $refused('iat');
+        }
+        $ath = $accessToken === null ? null : self::encode(hash('sha256', $accessToken, true));
+        if (($claims['ath'] ?? null) !== $ath || ($accessToken === null && array_key_exists('ath', $claims))) {
+            return $refused('ath');
+        }
+        $jkt = $key->thumbprint('sha256');
+        if (!is_string($jti) || $jti === '' || isset($seen[$jkt . ' ' . $jti])) {
+            return $refused('jti');
+        }
+        $seen[$jkt . ' ' . $jti] = true;
+
+        return ['jkt' => $jkt, 'header' => $header, 'claims' => $claims];
+    }
+
+    /**
+     * The thumbprint of the key of the request's DPoP proof, null when it has none, or the refusal to answer with:
+     * a proof refused, or one without the nonce the test set (`use_dpop_nonce`, with the nonce). An authorization
+     * server answers `400` with an OAuth 2.0 error (RFC 9449 §8); a resource, userinfo, `401` with a challenge (§9).
+     */
+    private function proofAt(
+        RequestInterface $request,
+        string $url,
+        ?string $accessToken,
+    ): string|ResponseInterface|null {
+        $headers = $request->getHeader('DPoP');
+        if ($headers === []) {
+            return null;
+        }
+        $resource = $url === self::USERINFO;
+        $this->secrets[] = $headers[0];
+        $checked = count($headers) === 1
+            ? self::checkProof($headers[0], $request->getMethod(), $url, $this->time(), $accessToken, $this->jtis)
+            : ['refused' => 'headers', 'header' => [], 'claims' => []];
+        $refused = $checked['refused'] ?? null;
+        /** @var mixed $nonce */
+        $nonce = $checked['claims']['nonce'] ?? null;
+        $required = $resource ? ($this->resourceNonce ?? $this->dpopNonce) : $this->dpopNonce;
+        if ($refused === null && $required !== null && $nonce !== $required) {
+            $refused = 'nonce';
+        }
+        $this->proofs[] = [
+            'url' => $url,
+            'header' => $checked['header'],
+            'claims' => $checked['claims'],
+            'refused' => $refused,
+        ];
+        if ($refused === 'nonce') {
+            $nonce = (string) $required;
+            // The nonce given is spent at once: the proof that carries it is refused too.
+            if ($this->rotateNonce) {
+                $this->dpopNonce = 'nonce-' . bin2hex(random_bytes(4));
+            }
+
+            return $resource
+                ? $this->json(['error' => 'use_dpop_nonce'], StatusCodeInterface::STATUS_UNAUTHORIZED, [
+                    'WWW-Authenticate' => 'DPoP error="use_dpop_nonce"',
+                    'DPoP-Nonce' => $nonce,
+                ])
+                : $this->json(
+                    ['error' => 'use_dpop_nonce', 'error_description' => self::DESCRIPTION],
+                    StatusCodeInterface::STATUS_BAD_REQUEST,
+                    ['DPoP-Nonce' => $nonce],
+                );
+        }
+        if ($refused !== null) {
+            return $resource
+                ? $this->json(['error' => 'invalid_dpop_proof'], StatusCodeInterface::STATUS_UNAUTHORIZED, [
+                    'WWW-Authenticate' => 'DPoP error="invalid_dpop_proof"',
+                ])
+                : $this->oauthError('invalid_dpop_proof');
+        }
+
+        return $checked['jkt'] ?? null;
     }
 
     private function time(): int

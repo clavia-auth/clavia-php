@@ -13,6 +13,7 @@ namespace Clavia\Sdk\Application;
 
 use Clavia\Sdk\ClaviaError;
 use Clavia\Sdk\ErrorKind;
+use Clavia\Sdk\Internal\Challenges;
 use Fig\Http\Message\StatusCodeInterface;
 use InvalidArgumentException;
 use Override;
@@ -22,11 +23,7 @@ use RuntimeException;
 use function http_build_query;
 use function preg_match;
 use function rtrim;
-use function strlen;
-use function strpos;
-use function strspn;
 use function strtolower;
-use function substr;
 use function trim;
 
 use const PHP_QUERY_RFC3986;
@@ -54,9 +51,6 @@ use const PHP_QUERY_RFC3986;
  */
 final class StepUpRequired extends RuntimeException implements ClaviaError
 {
-    /** A token's characters (RFC 9110 §5.6.2). */
-    private const string TOKEN = "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
     /**
      * @param string|null $acrValues the authentication context classes the API asks for, space-separated
      *        (`acr_values`), or null
@@ -105,7 +99,7 @@ final class StepUpRequired extends RuntimeException implements ClaviaError
             return null;
         }
         foreach ($response->getHeader('WWW-Authenticate') as $header) {
-            foreach (self::challenges($header) as [$scheme, $params]) {
+            foreach (Challenges::parse($header) as [$scheme, $params]) {
                 $scheme = strtolower($scheme);
                 if (
                     ($scheme !== 'bearer' && $scheme !== 'dpop')
@@ -148,89 +142,5 @@ final class StepUpRequired extends RuntimeException implements ClaviaError
         $query['return_to'] = $returnTo;
 
         return rtrim($base, '/') . '/sign-in?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
-    }
-
-    /**
-     * The challenges of a `WWW-Authenticate` header (RFC 9110 §11.6.1): each scheme, and its auth-params by name in
-     * lower case. A token68 (`Basic abc==`) is no parameter, and is stepped over.
-     *
-     * @return list<array{string, array<string, string>}>
-     */
-    private static function challenges(string $header): array
-    {
-        $found = [];
-        $at = 0;
-        $length = strlen($header);
-        while ($at < $length) {
-            $at += strspn($header, " \t,", $at);
-            $scheme = self::token($header, $at);
-            if ($scheme === '') {
-                break;
-            }
-            $params = [];
-            while (true) {
-                $at += strspn($header, " \t", $at);
-                $start = $at;
-                $name = self::token($header, $at);
-                $at += strspn($header, " \t", $at);
-                if ($name === '' || ($header[$at] ?? '') !== '=') {
-                    // A new challenge's scheme, or a token68: this challenge has no more parameters.
-                    $at = $start;
-                    break;
-                }
-                ++$at;
-                $at += strspn($header, " \t", $at);
-                $quoted = ($header[$at] ?? '') === '"';
-                $value = $quoted ? self::quoted($header, $at) : self::token($header, $at);
-                if (!$quoted && $value === '') {
-                    // `abc==`: no value is empty, so this is a token68's padding, not a parameter.
-                    $at = $start;
-                    break;
-                }
-                $params[strtolower($name)] = $value;
-                $at += strspn($header, " \t", $at);
-                if (($header[$at] ?? '') !== ',') {
-                    break;
-                }
-                ++$at;
-            }
-            if ($params === []) {
-                $at += strspn($header, " \t", $at);
-                $comma = strpos($header, ',', $at);
-                $at = $comma === false ? $length : $comma;
-            }
-            $found[] = [$scheme, $params];
-        }
-
-        return $found;
-    }
-
-    /** The token at \$at, which moves past it; empty when there is none. */
-    private static function token(string $header, int &$at): string
-    {
-        $span = strspn($header, self::TOKEN, $at);
-        $token = substr($header, $at, $span);
-        $at += $span;
-
-        return $token;
-    }
-
-    /** The quoted string at \$at, unescaped (RFC 9110 §5.6.4); \$at moves past its closing quote. */
-    private static function quoted(string $header, int &$at): string
-    {
-        $value = '';
-        $length = strlen($header);
-        ++$at;
-        while ($at < $length && $header[$at] !== '"') {
-            if ($header[$at] === '\\') {
-                ++$at;
-            }
-            $value .= $header[$at] ?? '';
-            ++$at;
-        }
-        // Past the closing quote; an unterminated string ends with the header.
-        $at = $at < $length ? $at + 1 : $length;
-
-        return $value;
     }
 }

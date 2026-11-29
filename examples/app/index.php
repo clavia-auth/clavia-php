@@ -33,6 +33,7 @@ use Fig\Http\Message\StatusCodeInterface;
 use GuzzleHttp\Client;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7Server\ServerRequestCreator;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
@@ -75,6 +76,11 @@ if ($audience !== null) {
 $scopes = $optional('CLAVIA_SCOPES');
 if ($scopes !== null) {
     $settings = $settings->withScopes(explode(' ', $scopes));
+}
+// DPoP (RFC 9449), for a client registered with dpop_bound_access_tokens: each session's token bound to a key of its
+// own, sent with a proof by send().
+if ($optional('CLAVIA_DPOP') === '1') {
+    $settings = $settings->withDpop();
 }
 
 // Guzzle's sendRequest() follows no redirect, as the SDK requires. For the end-to-end tests, Clavia's names are
@@ -147,8 +153,9 @@ $token = static function (ServerRequestInterface $request) use ($authentication,
 };
 
 /**
- * `/api`, behind {@see RequireSession}: calls CLAVIA_EXAMPLE_API on the server with the session's access token. An
- * API that asks for a stronger sign-in (RFC 9470) sends the person to sign in again at that level, and back here.
+ * `/api`, behind {@see RequireSession}: calls CLAVIA_EXAMPLE_API on the server with the session's access token,
+ * through `send()`: as `Bearer`, or as `DPoP` with a proof when DPoP is on, refreshed first when it is due. An API that
+ * asks for a stronger sign-in (RFC 9470) sends the person to sign in again at that level, and back here.
  */
 $apiUrl = $optional('CLAVIA_EXAMPLE_API');
 $api = new class ($authentication, $factory, $page, $apiUrl) implements RequestHandlerInterface {
@@ -169,18 +176,17 @@ $api = new class ($authentication, $factory, $page, $apiUrl) implements RequestH
         if ($this->url === null) {
             return ($this->page)('<p>No API is set: CLAVIA_EXAMPLE_API.</p>', StatusCodeInterface::STATUS_NOT_FOUND);
         }
-        $accessToken = $this->authentication->accessToken($request);
-        if ($accessToken === null) {
+        try {
+            $answer = $this->authentication->send(
+                $request,
+                $this->factory->createRequest(RequestMethodInterface::METHOD_GET, $this->url),
+            );
+        } catch (StepUpRequired $stepUp) {
+            return $this->redirect($stepUp->signInPath('/api', $this->authentication->settings()->base));
+        }
+        if ($answer === null) {
             // The session ended in between: sign in again.
             return $this->redirect('/auth/sign-in?return_to=/api');
-        }
-        $answer = (new Client(['http_errors' => false, 'timeout' => 10]))->sendRequest(
-            $this->factory->createRequest(RequestMethodInterface::METHOD_GET, $this->url)
-                ->withHeader('Authorization', 'Bearer ' . $accessToken),
-        );
-        $stepUp = StepUpRequired::fromResponse($answer);
-        if ($stepUp !== null) {
-            return $this->redirect($stepUp->signInPath('/api', $this->authentication->settings()->base));
         }
 
         return ($this->page)('<p id="api">The API answered ' . $answer->getStatusCode() . '.</p>');
@@ -210,7 +216,7 @@ try {
     // The issuer failed a refresh: the session is kept, and the person can try again. Its kind and code only.
     $logger->warning('A request failed: {kind}.', ['kind' => $refused->kind()->value, 'code' => $refused->errorCode]);
     $response = $page('<p>Clavia could not be reached. Try again.</p>', $refused->status());
-} catch (ClaviaError | RuntimeException $error) {
+} catch (ClaviaError | RuntimeException | ClientExceptionInterface $error) {
     // Never the message: it is the class alone that is logged.
     $logger->error('A request failed: {class}.', ['class' => $error::class]);
     $response = $page('<p>Something went wrong.</p>', StatusCodeInterface::STATUS_INTERNAL_SERVER_ERROR);

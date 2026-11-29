@@ -26,6 +26,7 @@ use function is_string;
  * ```php
  * $tokens = TokenSet::issued($accessToken, $now + $expiresIn, $refreshToken, $idToken, ['openid', 'profile']);
  * $tokens->accessTokenExpiresAt;   // seconds since the epoch
+ * $tokens->dpopKey;                // the DPoP key the access token is bound to, or null for a Bearer token
  * ```
  */
 final readonly class TokenSet
@@ -37,6 +38,7 @@ final readonly class TokenSet
         public ?string $refreshToken,
         public string $idToken,
         public array $scopes,
+        public ?DpopKey $dpopKey,
     ) {
     }
 
@@ -45,6 +47,8 @@ final readonly class TokenSet
      * @param string|null $refreshToken null when the issuer gave none: the session then ends with its access token
      * @param string $idToken kept for RP-initiated logout's `id_token_hint`
      * @param array<array-key, mixed> $scopes the scopes the access token carries: a list of strings
+     * @param DpopKey|null $dpopKey the session's DPoP key, which the access token is bound to (RFC 9449), or null:
+     *        the token is then a `Bearer` token
      * @throws InvalidArgumentException when a token is empty, or a scope is not a string
      */
     public static function issued(
@@ -53,6 +57,7 @@ final readonly class TokenSet
         #[SensitiveParameter] ?string $refreshToken,
         #[SensitiveParameter] string $idToken,
         array $scopes,
+        ?DpopKey $dpopKey = null,
     ): self {
         if ($accessToken === '' || $idToken === '' || $refreshToken === '') {
             throw new InvalidArgumentException('A token set holds an access token and an ID token, none empty.');
@@ -69,7 +74,7 @@ final readonly class TokenSet
             throw new InvalidArgumentException('The scopes are a list of strings.');
         }
 
-        return new self($accessToken, $accessTokenExpiresAt, $refreshToken, $idToken, $list);
+        return new self($accessToken, $accessTokenExpiresAt, $refreshToken, $idToken, $list, $dpopKey);
     }
 
     /** @return array<string, mixed> */
@@ -81,6 +86,7 @@ final readonly class TokenSet
             'refreshToken' => $this->refreshToken === null ? null : '[hidden]',
             'idToken' => '[hidden]',
             'scopes' => $this->scopes,
+            'dpopKey' => $this->dpopKey,
         ];
     }
 }

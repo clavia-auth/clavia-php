@@ -37,7 +37,7 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   the protected resource metadata (RFC 9728).
 - **`Clavia\Sdk\Application`**: sign-in for a server-rendered application: the authorization code flow with PKCE,
   pushed authorization requests (RFC 9126), the session on the server with refresh serialised, RP-initiated and
-  back-channel logout, step-up.
+  back-channel logout, step-up, opt-in DPoP (RFC 9449) with a key per session, and `send()` to call an API.
 - **`Clavia\Sdk\Management`**: a Management API client generated from clavia's `docs/openapi/management-api.yaml`.
 - Under all three, the core: the issuer's discovery and keys, and errors as a closed set.
 
@@ -48,7 +48,9 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
 - The core is `Clavia\Sdk\` itself: `Issuer`, `Discovery`, `KeySet`, and the errors (`ClaviaError`, `ErrorKind`).
   `src/Internal` is the SDK's own (`@psalm-internal Clavia\Sdk`), not public surface: every call to the issuer goes
   through `Internal\IssuerHttp`, every signed token the SDK reads through `Internal\Jws`, every DPoP proof through
-  `Internal\DpopProof`.
+  `Internal\DpopProof`. The proofs the SDK signs are `Application\DpopKey`'s own code on `ext-openssl` (ES256, the DER
+  signature as JOSE's `r ‖ s`), never the JOSE library's builder; the nonces servers ask for are kept in
+  `Internal\DpopNonces`, by origin.
 - `examples/api` is an API on the SDK alone, and `examples/app` a server-rendered application signing people in
   (`Routes`, `RequireSession`, the Redis stores), both under PHP's built-in server; `test/E2e` drives them against
   Clavia's end-to-end stack over HTTP, the application through Clavia's own pages with a cookie jar, not a browser
@@ -60,8 +62,10 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   adapters (`ReplayCacheContract`, `SessionStoreContract`, `AttemptStoreContract`), which the SDK's own run too.
   `test/Redis` runs them against a real Redis at `CLAVIA_TEST_REDIS` (`composer test-redis`; CI starts a Redis
   service): `composer check` needs no service.
-- `src/Application` is `Clavia\Sdk\Application`, sign-in (#2, cut into #25 and #18 to #23): so far its values,
-  handles, sealing (`SessionKeys`, `Internal\Sealing`) and the store ports with their in-memory adapters.
+- `src/Application` is `Clavia\Sdk\Application`, sign-in (#2, cut into #25 and #18 to #23; DPoP and `send()`, #24):
+  `Authentication`, `Routes`, `RequireSession`, its values, handles, sealing (`SessionKeys`, `Internal\Sealing`) and
+  the store ports with their in-memory adapters. Its tests are in `test/Unit/Application`, against `FakeProvider`, a
+  provider behind a PSR-18 client that checks proofs as Clavia does.
 - `src/Api` is `Clavia\Sdk\Api`: `Verifier`, `RequireAccessToken`, `ProtectedResourceMetadata`, `TokenRefused`; its
   tests are in `test/Unit/Api`, with `Tokens`, which signs tokens with keys the tests hold.
 - `.docheader` is the header every PHP file starts with (`test/Unit/LicenseHeaderTest.php`, over `src`, `test`

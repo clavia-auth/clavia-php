@@ -75,26 +75,31 @@ final readonly class IssuerHttp
 
     /**
      * The JSON object at $url, and the response it came in (for its headers). \$headers go with the request, as
-     * userinfo's `Authorization` does.
+     * userinfo's `Authorization` does; with \$dpop, a proof too ({@see IssuerHttp::exchange()}).
      *
      * @param array<string, string> $headers
      * @return array{array<string, mixed>, ResponseInterface}
      * @throws IssuerUnavailable
      */
-    public function getJson(string $endpoint, string $url, array $headers = []): array
-    {
+    public function getJson(
+        string $endpoint,
+        string $url,
+        #[SensitiveParameter] array $headers = [],
+        ?DpopCall $dpop = null,
+    ): array {
         $request = $this->requests->createRequest(RequestMethodInterface::METHOD_GET, $url);
         foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);
         }
 
-        return $this->send($endpoint, $url, $request);
+        return $this->send($endpoint, $url, $request, StatusCodeInterface::STATUS_OK, false, $dpop);
     }
 
     /**
      * The JSON object a form posted to \$url answers with, and the response it came in. The form is encoded as
      * `application/x-www-form-urlencoded` (RFC 6749 Appendix B). The answer is taken with \$status alone: `200`,
-     * or `201` for a pushed authorization request (RFC 9126 §2.2).
+     * or `201` for a pushed authorization request (RFC 9126 §2.2). With \$dpop, the request carries a proof
+     * ({@see IssuerHttp::exchange()}).
      *
      * @param array<string, string> $form
      * @param array<string, string> $headers
@@ -107,8 +112,21 @@ final readonly class IssuerHttp
         #[SensitiveParameter] array $form,
         #[SensitiveParameter] array $headers = [],
         int $status = StatusCodeInterface::STATUS_OK,
+        ?DpopCall $dpop = null,
     ): array {
-        return $this->send($endpoint, $url, $this->form($url, $form, $headers), $status, true);
+        return $this->send($endpoint, $url, $this->form($url, $form, $headers), $status, true, $dpop);
+    }
+
+    /**
+     * \$request sent to an API with the client every call to the issuer goes through, as it is: no URL rule, no
+     * header added, nothing read. For {@see \Clavia\Sdk\Application\Authentication::send()}, which attaches the
+     * token and its proof itself.
+     *
+     * @throws ClientExceptionInterface when nothing answers
+     */
+    public function sendToApi(RequestInterface $request): ResponseInterface
+    {
+        return $this->client->sendRequest($request);
     }
 
     /**
@@ -157,8 +175,9 @@ final readonly class IssuerHttp
         RequestInterface $request,
         int $expected = StatusCodeInterface::STATUS_OK,
         bool $oauth = false,
+        ?DpopCall $dpop = null,
     ): array {
-        $response = $this->exchange($endpoint, $url, $request, $expected, $oauth);
+        $response = $this->exchange($endpoint, $url, $request, $expected, $oauth, $dpop);
         $status = $response->getStatusCode();
         if (!self::isJson($response->getHeaderLine('Content-Type'))) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status));
@@ -184,6 +203,11 @@ final readonly class IssuerHttp
     /**
      * \$request sent to a URL the issuer permits, following no redirect, and its response when it is \$expected.
      *
+     * With \$dpop, the request carries a fresh proof by its key (RFC 9449 §4.2), with the nonce its server last gave,
+     * and every nonce a response gives is kept. When the server answers that it wants one (`use_dpop_nonce`: a `400`
+     * error answer at the authorization server, §8; a `401` `DPoP` challenge at a resource, §9) and gives a nonce not
+     * sent yet, the request is sent once more, with it; never a third time.
+     *
      * @throws IssuerUnavailable
      */
     private function exchange(
@@ -192,15 +216,20 @@ final readonly class IssuerHttp
         RequestInterface $request,
         int $expected,
         bool $oauth,
+        ?DpopCall $dpop = null,
     ): ResponseInterface {
         if (!$this->issuer->permits($url)) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::InsecureUrl));
         }
         $request = $request->withHeader('Accept', 'application/json');
-        try {
-            $response = $this->client->sendRequest($request);
-        } catch (ClientExceptionInterface $cause) {
-            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::Unreachable, null, $cause));
+        $response = $this->deliver($endpoint, $url, $request, $dpop);
+        if ($dpop !== null && $dpop->nonces->remember($url, $response) && self::asksForNonce($response, $oauth)) {
+            $body = $request->getBody();
+            if ($body->isSeekable()) {
+                $body->rewind();
+            }
+            $response = $this->deliver($endpoint, $url, $request, $dpop);
+            $dpop->nonces->remember($url, $response);
         }
 
         $status = $response->getStatusCode();
@@ -223,6 +252,33 @@ final readonly class IssuerHttp
         }
 
         return $response;
+    }
+
+    /**
+     * \$request sent once, with a fresh proof when \$dpop is given, with the nonce \$url's server last gave.
+     *
+     * @throws IssuerUnavailable when nothing answers
+     */
+    private function deliver(
+        string $endpoint,
+        string $url,
+        RequestInterface $request,
+        ?DpopCall $dpop,
+    ): ResponseInterface {
+        if ($dpop !== null) {
+            $request = $request->withHeader('DPoP', $dpop->key->proof(
+                $request->getMethod(),
+                $url,
+                $this->now(),
+                $dpop->accessToken,
+                $dpop->nonces->for($url),
+            ));
+        }
+        try {
+            return $this->client->sendRequest($request);
+        } catch (ClientExceptionInterface $cause) {
+            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::Unreachable, null, $cause));
+        }
     }
 
     /** Logs $error by endpoint, problem, status and `error` code, and hands it back to be thrown. */
@@ -291,6 +347,22 @@ final readonly class IssuerHttp
         $code = is_array($json) ? ($json['error'] ?? null) : null;
 
         return is_string($code) && preg_match(self::ERROR_CODE, $code) === 1 ? $code : null;
+    }
+
+    /** Whether \$response asks for a DPoP nonce: `use_dpop_nonce`, as an OAuth 2.0 error or a `DPoP` challenge. */
+    private static function asksForNonce(ResponseInterface $response, bool $oauth): bool
+    {
+        $status = $response->getStatusCode();
+        if (
+            $oauth
+            && ($status === StatusCodeInterface::STATUS_BAD_REQUEST
+                || $status === StatusCodeInterface::STATUS_UNAUTHORIZED)
+            && self::errorCode($response) === 'use_dpop_nonce'
+        ) {
+            return true;
+        }
+
+        return Challenges::asksForDpopNonce($response);
     }
 
     /** `application/json`, or any `+json` type such as `application/jwk-set+json` (RFC 7517 §8.5). */
