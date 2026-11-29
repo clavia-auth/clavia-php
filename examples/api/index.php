@@ -134,10 +134,12 @@ if ($path === (string) parse_url($verifier->metadataUrl(), PHP_URL_PATH)) {
     $response = $factory->createResponse(StatusCodeInterface::STATUS_NOT_FOUND);
 }
 
-http_response_code($response->getStatusCode());
 foreach ($response->getHeaders() as $name => $values) {
     foreach ($values as $value) {
         header($name . ': ' . $value, false);
     }
 }
+// After the headers, never before: PHP sets 401 itself when a WWW-Authenticate header is sent, which would turn a
+// 403 insufficient_scope into a 401.
+http_response_code($response->getStatusCode());
 echo $response->getBody();
