@@ -39,10 +39,10 @@ use const PHP_URL_SCHEME;
  * - `issuer`: the {@see Issuer}, the single source of every endpoint.
  * - `clientId` and `clientSecret`, with the {@see ClientAuthentication} the client is registered with
  *   (`client_secret_basic` by default, or `client_secret_post`). The secret is never shown.
- * - `appUrl`: the application's public origin, with no path or query, and no default port (`:443`, `:80`): a
- *   browser leaves it out of `Origin`, which a sign-out compares with this URL. https; plain http only to this
- *   machine, with an issuer in {@see Environment::Development}. Over plain http the cookies lose their `__Host-` prefix and
- *   `Secure` (§2, _Cookies_).
+ * - `appUrl`: the application's public origin, with no path or query, and no default port (`:443`, `:80`): a browser
+ *   leaves it out of `Origin`, which a sign-out compares with this URL. https; plain http only to this machine, with an
+ *   issuer in {@see Environment::Development}. Over plain http the cookies lose their `__Host-` prefix and `Secure`
+ *   (§2, _Cookies_).
  * - `sessionKeys`: the {@see SessionKeys} sessions and attempts are sealed with.
  * - `scopes`: `openid profile email` by default; `openid` is always asked for.
  * - `audience`: the one API the session's access token is for, if any.
