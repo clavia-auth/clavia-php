@@ -408,7 +408,13 @@ final class SignInTest extends TestCase
 
     public function testItMakesASessionBehindANewHandleAndSendsTheBrowserWhereItAskedToGo(): void
     {
-        $this->configure(static fn (Settings $settings): Settings => $settings->withAbsoluteLifetime(86_400));
+        // The cookie lasts the absolute lifetime; the store keeps the session for its idle lifetime, which each use
+        // pushes further.
+        $this->configure(
+            static fn (Settings $settings): Settings => $settings
+                ->withAbsoluteLifetime(86_400)
+                ->withIdleLifetime(3_600),
+        );
         $now = $this->clock->now()->getTimestamp();
 
         $response = $this->signIn('/reports?tab=2');
@@ -426,7 +432,7 @@ final class SignInTest extends TestCase
         $key = Handle::fromCookie($match[1] ?? null)?->digest();
         self::assertNotNull($key);
         self::assertSame(
-            [['key' => $key, 'ttl' => 86_400, 'sid' => 'sid_fake', 'sub' => 'usr_fake']],
+            [['key' => $key, 'ttl' => 3_600, 'sid' => 'sid_fake', 'sub' => 'usr_fake']],
             $this->sessions->created,
         );
 

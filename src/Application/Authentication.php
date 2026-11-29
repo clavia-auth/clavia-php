@@ -14,6 +14,7 @@ namespace Clavia\Sdk\Application;
 use Clavia\Sdk\ClientAuthentication;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\DiscoveryDocument;
+use Clavia\Sdk\ErrorKind;
 use Clavia\Sdk\Internal\Base64Url;
 use Clavia\Sdk\Internal\IssuerHttp;
 use Clavia\Sdk\Internal\Jws;
@@ -29,6 +30,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Log\LogLevel;
+use RuntimeException;
 use SensitiveParameter;
 
 use function array_is_list;
@@ -44,6 +46,8 @@ use function in_array;
 use function is_array;
 use function is_int;
 use function is_string;
+use function max;
+use function min;
 use function random_bytes;
 use function str_contains;
 use function strtolower;
@@ -63,6 +67,18 @@ use const PHP_QUERY_RFC3986;
  *   issuer (`303`). A `return_to` that is not a local path is refused (`400`); without one, the person lands on `/`.
  * - {@see Authentication::completeSignIn()} serves `GET {base}/callback`: it makes the session and sends the
  *   browser to its `return_to` (`303`), or answers the sign-in-failed page.
+ *
+ * Once signed in (§5.2):
+ *
+ * - {@see Authentication::session()} tells who is signed in on a request, or null: the person, the scopes and the
+ *   application's `data`, never a token. A session ends past its absolute lifetime however active, and after its
+ *   idle lifetime unused; when it was last seen is written back at most once a minute.
+ * - {@see Authentication::accessToken()} hands out the session's access token, to call an API with, refreshed first
+ *   when it expires within a minute. The refresh runs under the session's lock ({@see SessionStore::exclusively()})
+ *   from the session read again, and only if it is still due: however many requests ask at once, in however many
+ *   processes, the refresh token is presented once (§7), and those that waited take the new tokens. The handle,
+ *   and so the cookie, never changes.
+ * - {@see RequireSession} is the PSR-15 middleware for the pages that need a person.
  *
  * {@see Routes} serves both under `base`. Two hooks shape a sign-in:
  *
@@ -94,6 +110,9 @@ use const PHP_QUERY_RFC3986;
  *         : null,
  * );
  * $routes = new Routes($authentication);   // a PSR-15 handler, mounted on /auth/*
+ *
+ * $session = $authentication->session($request);       // a CurrentSession, or null: send the person to sign in
+ * $token = $authentication->accessToken($request);     // a string, or null; SignInRefused when the issuer fails
  * ```
  */
 final class Authentication
@@ -103,6 +122,12 @@ final class Authentication
 
     /** The clock skew an ID token's `exp`, `iat` and `nbf` are allowed, in seconds. */
     public const int LEEWAY = 30;
+
+    /** An access token this close to its expiry is refreshed before it is handed out, in seconds. */
+    public const int REFRESH_AHEAD = 60;
+
+    /** How often, at most, when a session was last seen is written back, in seconds. */
+    public const int TOUCH_INTERVAL = 60;
 
     private const string AUTHORIZATION = 'authorization_endpoint';
     private const string PUSHED = 'pushed_authorization_request_endpoint';
@@ -204,10 +229,11 @@ final class Authentication
             // A new handle at every sign-in, never one the browser brought (§7, _A session is fixed by nobody_).
             $handle = Handle::new();
             $key = $handle->digest();
+            // Kept for its idle lifetime; each use pushes that further, never past the absolute end.
             $this->sessions->create(
                 $key,
                 Sealing::sealSession($this->settings->sessionKeys, $key, $session),
-                $lifetime,
+                $this->settings->idleLifetime,
                 SessionIndex::of($session->sid, $person->sub),
             );
         } catch (SignInRefused $refused) {
@@ -218,6 +244,84 @@ final class Authentication
             $clear,
             $this->cookie($this->sessionCookie(), $handle->value, $lifetime),
         ]);
+    }
+
+    /**
+     * Who is signed in on \$request, from its session cookie, or null: no cookie, a cookie that is not a handle (the
+     * store is not asked), a record that does not open, a session ended, past its absolute lifetime, or unused for
+     * longer than its idle lifetime (it is then ended here). Never a token.
+     *
+     * @throws RuntimeException when the session store cannot answer
+     */
+    public function session(ServerRequestInterface $request): ?CurrentSession
+    {
+        $found = $this->find($request);
+
+        return $found === null ? null : CurrentSession::of($found[1]);
+    }
+
+    /**
+     * The access token of the session on \$request, to call the API it is for, refreshed first when it expires within
+     * a minute (RFC 6749 §6). Server-side only: never send it to the browser.
+     *
+     * Null when there is no session (as {@see Authentication::session()}), when the session has no refresh token and
+     * its access token is due, or when the issuer refuses the refresh token (`invalid_grant`: spent, revoked or
+     * expired): the session then ends, and the person signs in again.
+     *
+     * @throws SignInRefused `provider_error` or `unreachable` when the refresh fails otherwise; the session is kept,
+     *         since its refresh token was not spent
+     * @throws RuntimeException when the session store cannot answer
+     */
+    public function accessToken(ServerRequestInterface $request): ?string
+    {
+        $found = $this->find($request);
+        if ($found === null) {
+            return null;
+        }
+        [$key, $session] = $found;
+        if (!$this->due($session)) {
+            return $session->tokens->accessToken;
+        }
+
+        // Under the session's lock, across processes: read again, and refresh only if it is still due, so the
+        // requests that waited take the new tokens instead of presenting the spent refresh token (§2, Refresh).
+        return $this->sessions->exclusively($key, function () use ($key): ?string {
+            $current = $this->open($key);
+            if ($current === null) {
+                return null;
+            }
+            if (!$this->due($current)) {
+                return $current->tokens->accessToken;
+            }
+            if ($current->tokens->refreshToken === null) {
+                $this->sessions->destroy($key);
+
+                return null;
+            }
+            try {
+                $tokens = $this->refresh($current, $current->tokens->refreshToken);
+            } catch (SignInRefused $refused) {
+                $this->http->logger()->warning('A refresh was refused: {reason}.', [
+                    'kind' => $refused->kind()->value,
+                    'reason' => $refused->reason->value,
+                    'code' => $refused->errorCode,
+                ]);
+
+                throw $refused;
+            }
+            if ($tokens === null) {
+                $this->sessions->destroy($key);
+                $this->http->logger()->info('A session ended: the issuer refused its refresh token.', [
+                    'kind' => ErrorKind::SignInRefused->value,
+                    'code' => 'invalid_grant',
+                ]);
+
+                return null;
+            }
+            $this->save($key, $current->withTokens($tokens)->seenAt($this->http->now()));
+
+            return $tokens->accessToken;
+        });
     }
 
     /**
@@ -250,6 +354,141 @@ final class Authentication
     public function sessionCookie(): string
     {
         return $this->settings->secureCookies() ? '__Host-clavia_session' : 'clavia_session';
+    }
+
+    /**
+     * The session the request's cookie names, and its key, if it is still on. When it was last seen is written back
+     * at most once a minute, under the lock, from the record read again: a write from a stale read could put back a
+     * refresh token another request has just spent.
+     *
+     * @return array{string, Session}|null
+     */
+    private function find(ServerRequestInterface $request): ?array
+    {
+        $handle = Handle::fromCookie($this->readCookie($request, $this->sessionCookie()));
+        if ($handle === null) {
+            return null;
+        }
+        $key = $handle->digest();
+        $session = $this->open($key);
+        if ($session === null) {
+            return null;
+        }
+        if ($this->http->now() - $session->lastSeenAt < self::TOUCH_INTERVAL) {
+            return [$key, $session];
+        }
+
+        $touched = $this->sessions->exclusively($key, function () use ($key): ?Session {
+            $current = $this->open($key);
+            if ($current === null) {
+                return null;
+            }
+            $now = $this->http->now();
+            if ($now - $current->lastSeenAt < self::TOUCH_INTERVAL) {
+                return $current;
+            }
+            $seen = $current->seenAt($now);
+            $this->save($key, $seen);
+
+            return $seen;
+        });
+
+        return $touched === null ? null : [$key, $touched];
+    }
+
+    /** The session under \$key, opened, or null: one past its end, or unused too long, is ended here. */
+    private function open(string $key): ?Session
+    {
+        $sealed = $this->sessions->read($key);
+        $session = $sealed === null ? null : Sealing::openSession($this->settings->sessionKeys, $key, $sealed);
+        if ($session === null) {
+            return null;
+        }
+        $now = $this->http->now();
+        if ($now >= $session->expiresAt || $now - $session->lastSeenAt >= $this->settings->idleLifetime) {
+            $this->sessions->destroy($key);
+
+            return null;
+        }
+
+        return $session;
+    }
+
+    /** Kept for its idle lifetime, never past its absolute end; a session ended meanwhile stays ended. */
+    private function save(string $key, Session $session): void
+    {
+        $ttl = max(1, min($this->settings->idleLifetime, $session->expiresAt - $this->http->now()));
+        $this->sessions->save($key, Sealing::sealSession($this->settings->sessionKeys, $key, $session), $ttl);
+    }
+
+    private function due(Session $session): bool
+    {
+        return $this->http->now() >= $session->tokens->accessTokenExpiresAt - self::REFRESH_AHEAD;
+    }
+
+    /**
+     * New tokens for \$session by its refresh token (RFC 6749 §6), or null when the issuer refuses it (`invalid_grant`)
+     * and the session must end. What the issuer does not send again is kept: the refresh token when it does not
+     * rotate it, the ID token, the scopes. A new ID token is checked as at sign-in, nonce aside, and must name the
+     * same person (OpenID Connect Core §12.2).
+     *
+     * @throws SignInRefused on any other failure: the refresh token was not spent
+     */
+    private function refresh(Session $session, #[SensitiveParameter] string $refreshToken): ?TokenSet
+    {
+        $document = $this->document();
+        $tokenEndpoint = $document->endpoint(self::TOKEN) ?? throw self::providerError();
+        [$form, $headers] = $this->authenticated([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refreshToken,
+        ], false);
+        try {
+            [$answer] = $this->call(
+                fn (): array => $this->http->postForm(self::TOKEN, $tokenEndpoint, $form, $headers),
+            );
+        } catch (SignInRefused $refused) {
+            if ($refused->errorCode === 'invalid_grant') {
+                return null;
+            }
+
+            throw $refused;
+        }
+
+        $accessToken = $answer['access_token'] ?? null;
+        $tokenType = $answer['token_type'] ?? null;
+        $expiresIn = $answer['expires_in'] ?? 0;
+        /** @var mixed $refresh */
+        $refresh = $answer['refresh_token'] ?? null;
+        $rotated = is_string($refresh) && $refresh !== '' ? $refresh : null;
+        $scope = $answer['scope'] ?? null;
+        /** @var mixed $id */
+        $id = $answer['id_token'] ?? null;
+        $idToken = is_string($id) && $id !== '' ? $id : null;
+        if (
+            !is_string($accessToken)
+            || $accessToken === ''
+            || !is_string($tokenType)
+            || strtolower($tokenType) !== 'bearer'
+            || !is_int($expiresIn)
+            || $expiresIn < 0
+            || ($refresh !== null && $rotated === null)
+            || ($scope !== null && !is_string($scope))
+            || ($id !== null && $idToken === null)
+        ) {
+            throw self::providerError();
+        }
+        if ($idToken !== null && $this->idTokenClaims($idToken, null, $document)['sub'] !== $session->person->sub) {
+            throw self::providerError();
+        }
+
+        return TokenSet::issued(
+            $accessToken,
+            $this->http->now() + $expiresIn,
+            // A server that does not rotate keeps the one it has (RFC 6749 §6).
+            $rotated ?? $refreshToken,
+            $idToken ?? $session->tokens->idToken,
+            $scope === null ? $session->tokens->scopes : self::scopes($scope),
+        );
     }
 
     /**
@@ -394,7 +633,7 @@ final class Authentication
         ) {
             throw self::providerError();
         }
-        $claims = $this->idTokenClaims($idToken, $attempt, $document);
+        $claims = $this->idTokenClaims($idToken, $attempt->nonce, $document);
 
         $userinfoEndpoint = $document->endpoint(self::USERINFO) ?? throw self::providerError();
         [$userinfo] = $this->call(fn (): array => $this->http->getJson(
@@ -406,20 +645,13 @@ final class Authentication
             throw self::providerError();
         }
 
-        $scopes = [];
-        foreach (explode(' ', $scope ?? implode(' ', $this->settings->scopes)) as $granted) {
-            if ($granted !== '') {
-                $scopes[] = $granted;
-            }
-        }
-
         return [
             TokenSet::issued(
                 $accessToken,
                 $this->http->now() + $expiresIn,
                 $refreshToken,
                 $idToken,
-                $scopes,
+                self::scopes($scope ?? implode(' ', $this->settings->scopes)),
             ),
             $claims,
             Person::fromClaims($userinfo),
@@ -430,14 +662,15 @@ final class Authentication
      * The ID token's claims, once it is checked as OpenID Connect Core §3.1.3.7 says: signed by the issuer's key
      * named by `kid`, with that key's own algorithm (one discovery advertises, when it lists them), typed `JWT` or
      * not at all; `iss` exactly the issuer; `aud` naming this client, and `azp` this client when there are several
-     * audiences or an `azp` at all; `exp` to come and `iat` past, within the leeway; and the attempt's `nonce`.
+     * audiences or an `azp` at all; `exp` to come and `iat` past, within the leeway; and the attempt's `nonce`, when
+     * \$expectedNonce names one (a refreshed ID token answers no authorization request, §12.2).
      *
      * @return array<string, mixed> with `sub` a non-empty string
      * @throws SignInRefused
      */
     private function idTokenClaims(
         #[SensitiveParameter] string $idToken,
-        SignInAttempt $attempt,
+        ?string $expectedNonce,
         DiscoveryDocument $document,
     ): array {
         $verified = $this->call(fn (): ?array => Jws::verified($idToken, $this->discovery->keys(), ['jwt'], true));
@@ -462,6 +695,7 @@ final class Authentication
         $iat = $claims['iat'] ?? null;
         $nbf = $claims['nbf'] ?? null;
         $sub = $claims['sub'] ?? null;
+        /** @var mixed $nonce */
         $nonce = $claims['nonce'] ?? null;
         if (
             ($claims['iss'] ?? null) !== $document->issuer
@@ -477,8 +711,7 @@ final class Authentication
             || (array_key_exists('auth_time', $claims) && !is_int($claims['auth_time']))
             || !is_string($sub)
             || $sub === ''
-            || !is_string($nonce)
-            || !hash_equals($attempt->nonce, $nonce)
+            || ($expectedNonce !== null && (!is_string($nonce) || !hash_equals($expectedNonce, $nonce)))
         ) {
             throw self::providerError();
         }
@@ -560,7 +793,7 @@ final class Authentication
                 $error->problem === IssuerProblem::Unreachable
                     ? SignInRefusal::Unreachable
                     : SignInRefusal::ProviderError,
-                null,
+                $error->errorCode,
                 $error,
             );
         }
@@ -665,6 +898,19 @@ final class Authentication
     }
 
     /** 256 random bits, base64url: a state, a nonce, or a PKCE verifier (43 characters, RFC 7636 §4.1). */
+    /** @return list<string> the scopes a space-separated `scope` names (RFC 6749 §3.3) */
+    private static function scopes(string $scope): array
+    {
+        $scopes = [];
+        foreach (explode(' ', $scope) as $granted) {
+            if ($granted !== '') {
+                $scopes[] = $granted;
+            }
+        }
+
+        return $scopes;
+    }
+
     private static function random(): string
     {
         return Base64Url::encode(random_bytes(32));

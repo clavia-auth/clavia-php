@@ -66,6 +66,7 @@ final class SettingsTest extends TestCase
         self::assertSame(['openid', 'profile', 'email'], $settings->scopes);
         self::assertNull($settings->audience);
         self::assertSame(7 * 86_400, $settings->absoluteLifetime);
+        self::assertSame(86_400, $settings->idleLifetime);
         self::assertSame('/auth', $settings->base);
         self::assertSame('https://app.example.test/auth/callback', $settings->redirectUri());
         self::assertSame(ClientAuthentication::ClientSecretBasic, $settings->clientAuthentication);
@@ -147,6 +148,41 @@ final class SettingsTest extends TestCase
                 static fn (): Settings => self::settings()->withAbsoluteLifetime($seconds),
             ), (string) $seconds);
         }
+    }
+
+    public function testTheIdleLifetimeIsFromAMinuteToTheAbsoluteLifetime(): void
+    {
+        $week = self::settings();
+        self::assertSame(60, $week->withIdleLifetime(60)->idleLifetime);
+        self::assertSame(7 * 86_400, $week->withIdleLifetime(7 * 86_400)->idleLifetime);
+        self::assertSame(600, $week->withAbsoluteLifetime(600)->withIdleLifetime(600)->idleLifetime);
+        foreach ([59, 0, -1, 7 * 86_400 + 1] as $seconds) {
+            self::assertTrue(
+                self::refused(static fn (): Settings => $week->withIdleLifetime($seconds)),
+                (string) $seconds,
+            );
+        }
+        self::assertTrue(self::refused(
+            static fn (): Settings => $week->withAbsoluteLifetime(600)->withIdleLifetime(601),
+        ));
+    }
+
+    public function testAnAbsoluteLifetimeShorterThanTheIdleLifetimeSetIsRefused(): void
+    {
+        $settings = self::settings()->withIdleLifetime(3_600);
+
+        self::assertSame(3_600, $settings->withAbsoluteLifetime(3_600)->idleLifetime);
+        $this->expectException(InvalidArgumentException::class);
+        $settings->withAbsoluteLifetime(3_599);
+    }
+
+    public function testTheIdleLifetimeLeftAtItsDefaultIsNeverLongerThanTheAbsoluteLifetime(): void
+    {
+        $hour = self::settings()->withAbsoluteLifetime(3_600);
+
+        self::assertSame(3_600, $hour->idleLifetime);
+        self::assertSame(86_400, $hour->withAbsoluteLifetime(30 * 86_400)->idleLifetime);
+        self::assertSame(600, $hour->withIdleLifetime(600)->withScopes(['read:reports'])->idleLifetime);
     }
 
     public function testTheBaseIsALocalPath(): void

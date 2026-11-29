@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Clavia\Sdk\Test\Unit\Application;
 
 use Clavia\Sdk\Test\Unit\Api\Tokens;
+use Fiber;
 use Fig\Http\Message\RequestMethodInterface;
 use Fig\Http\Message\StatusCodeInterface;
 use Jose\Component\Core\AlgorithmManager;
@@ -25,6 +26,7 @@ use Jose\Component\Signature\Serializer\CompactSerializer;
 use LogicException;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Override;
+use Psr\Clock\ClockInterface;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
@@ -105,6 +107,21 @@ final class FakeProvider implements ClientInterface
     /** @var array{error: string, status: int}|null the next token answer, as an OAuth 2.0 error */
     public ?array $tokenError = null;
 
+    /** How many refresh requests reached the token endpoint, refused ones included. */
+    public int $refreshes = 0;
+
+    /** Whether a refresh gives a new refresh token and spends the one presented, as Clavia does. */
+    public bool $rotateRefreshTokens = true;
+
+    /** Whether a refresh gives a new ID token. */
+    public bool $refreshIdToken = true;
+
+    /**
+     * Whether a refresh, run in a fiber, suspends it once before answering: a request in flight, while the other
+     * fibers (other requests) run.
+     */
+    public bool $suspendRefresh = false;
+
     /** @var list<string> the URLs that answer nothing, as a network down */
     public array $down = [];
 
@@ -123,6 +140,12 @@ final class FakeProvider implements ClientInterface
     /** @var array<string, string> live access tokens, and whose */
     private array $accessTokens = [];
 
+    /** @var array<string, array{scope: string, family: string, spent: bool}> the refresh tokens it gave out */
+    private array $refreshTokens = [];
+
+    /** @var array<string, true> the refresh families revoked, as a replay revokes one */
+    private array $revoked = [];
+
     private readonly Psr17Factory $factory;
 
     /**
@@ -139,6 +162,7 @@ final class FakeProvider implements ClientInterface
             'email_verified' => true,
         ],
         public ?string $sid = 'sid_fake',
+        private readonly ?ClockInterface $clock = null,
     ) {
         $this->factory = new Psr17Factory();
         $this->secrets[] = self::CLIENT_SECRET;
@@ -304,6 +328,9 @@ final class FakeProvider implements ClientInterface
 
             return $this->oauthError($error, $status);
         }
+        if (($form['grant_type'] ?? null) === 'refresh_token') {
+            return $this->refresh((string) ($form['refresh_token'] ?? ''));
+        }
         if (($form['grant_type'] ?? null) !== 'authorization_code') {
             return $this->oauthError('unsupported_grant_type');
         }
@@ -318,19 +345,64 @@ final class FakeProvider implements ClientInterface
             return $this->oauthError('invalid_grant');
         }
 
-        $accessToken = 'at_' . bin2hex(random_bytes(16));
+        $scope = (string) ($grant['scope'] ?? 'openid');
+        $refreshToken = $this->newRefreshToken($scope, bin2hex(random_bytes(8)));
+
+        return $this->tokens($scope, $refreshToken, $this->issueIdToken($grant));
+    }
+
+    /**
+     * The refresh token grant (RFC 6749 §6), as Clavia runs it: a refresh token is spent on its use, and one
+     * presented again revokes its whole family (RFC 9700 §4.14.2).
+     */
+    private function refresh(string $presented): ResponseInterface
+    {
+        ++$this->refreshes;
+        if ($this->suspendRefresh && Fiber::getCurrent() !== null) {
+            Fiber::suspend();
+        }
+        $known = $this->refreshTokens[$presented] ?? null;
+        if ($known === null || isset($this->revoked[$known['family']])) {
+            return $this->oauthError('invalid_grant');
+        }
+        if ($known['spent']) {
+            $this->revoked[$known['family']] = true;
+
+            return $this->oauthError('invalid_grant');
+        }
+        $refreshToken = null;
+        if ($this->rotateRefreshTokens) {
+            $this->refreshTokens[$presented]['spent'] = true;
+            $refreshToken = $this->newRefreshToken($known['scope'], $known['family']);
+        }
+
+        return $this->tokens($known['scope'], $refreshToken, $this->refreshIdToken ? $this->issueIdToken([]) : null);
+    }
+
+    private function newRefreshToken(string $scope, string $family): string
+    {
         $refreshToken = 'rt_' . bin2hex(random_bytes(16));
-        $this->accessTokens[$accessToken] = (string) $this->person['sub'];
-        $idToken = $this->issueIdToken($grant);
-        $this->secrets[] = $accessToken;
+        $this->refreshTokens[$refreshToken] = ['scope' => $scope, 'family' => $family, 'spent' => false];
         $this->secrets[] = $refreshToken;
-        $this->secrets[] = $idToken;
+
+        return $refreshToken;
+    }
+
+    /** A token answer with a new access token, and what else is given, under the test's \$tokenAnswer. */
+    private function tokens(string $scope, ?string $refreshToken, ?string $idToken): ResponseInterface
+    {
+        $accessToken = 'at_' . bin2hex(random_bytes(16));
+        $this->accessTokens[$accessToken] = (string) $this->person['sub'];
+        $this->secrets[] = $accessToken;
+        if ($idToken !== null) {
+            $this->secrets[] = $idToken;
+        }
         $answer = ($this->tokenAnswer ?? []) + [
             'access_token' => $accessToken,
             'token_type' => 'Bearer',
             'expires_in' => 300,
             'refresh_token' => $refreshToken,
-            'scope' => (string) ($grant['scope'] ?? 'openid'),
+            'scope' => $scope,
             'id_token' => $idToken,
         ];
         $this->tokenAnswer = null;
@@ -366,8 +438,8 @@ final class FakeProvider implements ClientInterface
             'iss' => self::ISSUER,
             'sub' => $this->person['sub'],
             'aud' => self::CLIENT_ID,
-            'iat' => $this->now,
-            'exp' => $this->now + 300,
+            'iat' => $this->time(),
+            'exp' => $this->time() + 300,
             'auth_time' => $this->now,
             'nonce' => $grant['nonce'] ?? null,
             'sid' => $this->sid,
@@ -394,6 +466,11 @@ final class FakeProvider implements ClientInterface
             $key,
             $alg,
         );
+    }
+
+    private function time(): int
+    {
+        return $this->clock?->now()->getTimestamp() ?? $this->now;
     }
 
     /** @param array<array-key, mixed> $form */

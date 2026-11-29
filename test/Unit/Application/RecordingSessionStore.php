@@ -14,14 +14,30 @@ namespace Clavia\Sdk\Test\Unit\Application;
 use Clavia\Sdk\Application\InMemorySessionStore;
 use Clavia\Sdk\Application\SessionIndex;
 use Clavia\Sdk\Application\SessionStore;
+use Fiber;
+use LogicException;
 use Override;
 use Psr\Clock\ClockInterface;
 
-/** An in-memory session store that records what it was asked to create. */
+use function spl_object_id;
+
+/**
+ * An in-memory session store that records what it was asked to create, read and save, and whose lock serialises
+ * fibers: a fiber that finds a session's lock held by another suspends until it is free, as a request in another
+ * process waits on Redis's. Its own lock asked for again by its holder is a `LogicException`, as the contract says.
+ */
 final class RecordingSessionStore implements SessionStore
 {
     /** @var list<array{key: string, ttl: int, sid: string|null, sub: string}> */
     public array $created = [];
+
+    /** @var list<array{key: string, ttl: int}> */
+    public array $saves = [];
+
+    public int $reads = 0;
+
+    /** @var array<string, int> the keys whose lock is held, and by which fiber (0: none) */
+    private array $held = [];
 
     private readonly InMemorySessionStore $store;
 
@@ -40,12 +56,15 @@ final class RecordingSessionStore implements SessionStore
     #[Override]
     public function read(string $key): ?string
     {
+        ++$this->reads;
+
         return $this->store->read($key);
     }
 
     #[Override]
     public function save(string $key, string $record, int $ttl): void
     {
+        $this->saves[] = ['key' => $key, 'ttl' => $ttl];
         $this->store->save($key, $record, $ttl);
     }
 
@@ -70,6 +89,19 @@ final class RecordingSessionStore implements SessionStore
     #[Override]
     public function exclusively(string $key, callable $work): mixed
     {
-        return $this->store->exclusively($key, $work);
+        $fiber = Fiber::getCurrent();
+        $holder = $fiber === null ? 0 : spl_object_id($fiber);
+        while (isset($this->held[$key])) {
+            if ($fiber === null || $this->held[$key] === $holder) {
+                throw new LogicException('This caller already holds the lock of session ' . $key . '.');
+            }
+            Fiber::suspend();
+        }
+        $this->held[$key] = $holder;
+        try {
+            return $work();
+        } finally {
+            unset($this->held[$key]);
+        }
     }
 }

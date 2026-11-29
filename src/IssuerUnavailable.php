@@ -20,7 +20,8 @@ use function sprintf;
 /**
  * The issuer could not be reached, or answered with something the SDK cannot use: its discovery document or its
  * keys. It names the endpoint (the discovery document, or the metadata member that names the endpoint, such as
- * `jwks_uri`), the problem, and the status when there was one; never the body, which is the issuer's to say.
+ * `jwks_uri`), the problem, and the status when there was one; never the body, which is the issuer's to say. An
+ * error answer of an OAuth endpoint gives its `error` code too (`errorCode`), never its description.
  *
  * Example:
  *
@@ -38,11 +39,16 @@ final class IssuerUnavailable extends RuntimeException implements ClaviaError
     /** The discovery document's own name, for the call that fetches it. */
     public const string DISCOVERY = 'openid-configuration';
 
+    /**
+     * @param string|null $errorCode the OAuth 2.0 `error` code of an error answer from one of the issuer's OAuth
+     *        endpoints (RFC 6749 §5.2), such as `invalid_grant`; never its `error_description`
+     */
     public function __construct(
         public readonly string $endpoint,
         public readonly IssuerProblem $problem,
         public readonly ?int $status = null,
         ?Throwable $previous = null,
+        public readonly ?string $errorCode = null,
     ) {
         parent::__construct(
             $status === null

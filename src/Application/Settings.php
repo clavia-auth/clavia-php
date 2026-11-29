@@ -22,6 +22,7 @@ use function array_values;
 use function getenv;
 use function is_array;
 use function is_string;
+use function min;
 use function parse_url;
 use function preg_match;
 use function rtrim;
@@ -45,6 +46,8 @@ use const PHP_URL_SCHEME;
  * - `scopes`: `openid profile email` by default; `openid` is always asked for.
  * - `audience`: the one API the session's access token is for, if any.
  * - `absoluteLifetime`: how long a session lasts at most, 7 days by default, 5 minutes to 90 days.
+ * - `idleLifetime`: how long it lasts unused, 1 day by default, 1 minute to `absoluteLifetime`. Left at its default,
+ *   it is never longer than `absoluteLifetime`: a session of an hour is one of an hour unused too.
  * - `base`: where {@see Routes} serves its paths, `/auth` by default (`/auth/sign-in`, `/auth/callback`).
  *
  * {@see Settings::fromEnvironment()} reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`,
@@ -55,7 +58,8 @@ use const PHP_URL_SCHEME;
  * ```php
  * $settings = Settings::fromEnvironment()
  *     ->withAudience('https://reports.example.com')
- *     ->withAbsoluteLifetime(86_400);
+ *     ->withAbsoluteLifetime(86_400)
+ *     ->withIdleLifetime(2 * 3_600);
  *
  * $settings = Settings::of(
  *     Issuer::fromUrl('https://auth.example.com'),
@@ -79,13 +83,20 @@ final readonly class Settings
     public const int LEAST_ABSOLUTE_LIFETIME = 300;
     public const int MOST_ABSOLUTE_LIFETIME = 90 * 86_400;
 
+    public const int DEFAULT_IDLE_LIFETIME = 86_400;
+    public const int LEAST_IDLE_LIFETIME = 60;
+
     public const string DEFAULT_BASE = '/auth';
 
     /** An OAuth 2.0 scope token (RFC 6749 §3.3). */
     private const string SCOPE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/D';
 
+    /** How long a session lasts unused, in seconds: never longer than {@see Settings::$absoluteLifetime}. */
+    public int $idleLifetime;
+
     /**
      * @param list<string> $scopes
+     * @param int|null $idle the idle lifetime the application set; null for the default
      */
     private function __construct(
         public Issuer $issuer,
@@ -98,7 +109,9 @@ final readonly class Settings
         public ?string $audience,
         public int $absoluteLifetime,
         public string $base,
+        private ?int $idle,
     ) {
+        $this->idleLifetime = $idle ?? min(self::DEFAULT_IDLE_LIFETIME, $absoluteLifetime);
     }
 
     /**
@@ -131,6 +144,7 @@ final readonly class Settings
             null,
             self::DEFAULT_ABSOLUTE_LIFETIME,
             self::DEFAULT_BASE,
+            null,
         );
     }
 
@@ -187,7 +201,10 @@ final readonly class Settings
         return $this->with(audience: $audience);
     }
 
-    /** @throws InvalidArgumentException when \$seconds is not from 5 minutes to 90 days */
+    /**
+     * @throws InvalidArgumentException when \$seconds is not from 5 minutes to 90 days, or is shorter than the idle
+     *         lifetime set
+     */
     public function withAbsoluteLifetime(int $seconds): self
     {
         if ($seconds < self::LEAST_ABSOLUTE_LIFETIME || $seconds > self::MOST_ABSOLUTE_LIFETIME) {
@@ -199,7 +216,30 @@ final readonly class Settings
             ));
         }
 
+        if ($this->idle !== null && $this->idle > $seconds) {
+            throw new InvalidArgumentException(sprintf(
+                'A session\'s absolute lifetime is %d seconds, shorter than its idle lifetime of %d.',
+                $seconds,
+                $this->idle,
+            ));
+        }
+
         return $this->with(absoluteLifetime: $seconds);
+    }
+
+    /** @throws InvalidArgumentException when \$seconds is not from 1 minute to the absolute lifetime */
+    public function withIdleLifetime(int $seconds): self
+    {
+        if ($seconds < self::LEAST_IDLE_LIFETIME || $seconds > $this->absoluteLifetime) {
+            throw new InvalidArgumentException(sprintf(
+                'A session\'s idle lifetime is %d seconds; it is from %d to the absolute lifetime, %d.',
+                $seconds,
+                self::LEAST_IDLE_LIFETIME,
+                $this->absoluteLifetime,
+            ));
+        }
+
+        return $this->with(idle: $seconds);
     }
 
     /** @throws InvalidArgumentException when \$base is not a local path, such as `/auth` */
@@ -253,6 +293,7 @@ final readonly class Settings
             'scopes' => $this->scopes,
             'audience' => $this->audience,
             'absoluteLifetime' => $this->absoluteLifetime,
+            'idleLifetime' => $this->idleLifetime,
             'base' => $this->base,
         ];
     }
@@ -263,6 +304,7 @@ final readonly class Settings
         ?string $audience = null,
         ?int $absoluteLifetime = null,
         ?string $base = null,
+        ?int $idle = null,
     ): self {
         return new self(
             $this->issuer,
@@ -275,6 +317,7 @@ final readonly class Settings
             $audience ?? $this->audience,
             $absoluteLifetime ?? $this->absoluteLifetime,
             $base ?? $this->base,
+            $idle ?? $this->idle,
         );
     }
 
