@@ -190,7 +190,7 @@ final class ApiTest extends TestCase
 
         $answer = $this->call(self::$jwtExample, 'Bearer ' . $token, method: RequestMethodInterface::METHOD_POST);
 
-        self::assertSame(StatusCodeInterface::STATUS_FORBIDDEN, $answer->getStatusCode());
+        self::assertSame(StatusCodeInterface::STATUS_FORBIDDEN, $answer->getStatusCode(), $this->explain($answer));
         self::assertStringContainsString(
             'error="insufficient_scope", scope="write:reports"',
             $answer->getHeaderLine('WWW-Authenticate'),
