@@ -35,6 +35,10 @@ use Throwable;
  *         ErrorKind::SignInRefused => $responses->createResponse($error instanceof SignInRefused
  *             ? $error->status()
  *             : StatusCodeInterface::STATUS_BAD_GATEWAY),
+ *         ErrorKind::StepUpRequired => $error instanceof StepUpRequired
+ *             ? $responses->createResponse(StatusCodeInterface::STATUS_SEE_OTHER)
+ *                 ->withHeader('Location', $error->signInPath('/reports'))
+ *             : throw $error,
  *     };
  * }
  * ```

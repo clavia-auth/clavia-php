@@ -51,6 +51,7 @@ use function is_string;
 use function json_encode;
 use function max;
 use function min;
+use function preg_match;
 use function random_bytes;
 use function str_contains;
 use function strtolower;
@@ -84,12 +85,15 @@ use const PHP_QUERY_RFC3986;
  *   and so the cookie, never changes.
  * - {@see RequireSession} is the PSR-15 middleware for the pages that need a person.
  *
- * Sessions also end from the issuer (§5.4):
+ * Sessions also end from the issuer (§5.4, §5.5):
  *
  * - {@see Authentication::backChannelLogout()} serves `POST {base}/backchannel-logout`, where the issuer posts a
  *   logout token whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning): every session
  *   of its `sid` ends here too, or of its `sub` when it names no `sid`. Register `{appUrl}{base}/backchannel-logout`
  *   as the client's back-channel logout URI.
+ * - A step-up: an API that asks for a stronger sign-in answers with a challenge {@see StepUpRequired::fromResponse()}
+ *   reads; its {@see StepUpRequired::signInPath()} starts a sign-in with `acr_values` and `max_age`, and the session
+ *   it makes replaces the one the browser had.
  *
  * {@see Routes} serves them under `base`. Two hooks shape a sign-in:
  *
@@ -200,18 +204,36 @@ final class Authentication
      * `GET {base}/sign-in?return_to=/path`: a state, a nonce and a PKCE verifier are made, the attempt is kept for
      * ten minutes and the browser bound to it by `__Host-clavia_tx`, and it is sent (`303`) to the authorization
      * endpoint, with `client_id` and `request_uri` alone when the request was pushed (RFC 9126).
+     *
+     * A step-up adds `acr_values` and `max_age` ({@see StepUpRequired::signInPath()}, RFC 9470 §4). `acr_values` is
+     * sent only when discovery's `acr_values_supported` lists every value, and dropped otherwise (§5.1, step 1).
+     * `max_age` is OpenID Connect Core's own (§3.1.2.1), which every provider takes and no metadata advertises: it is
+     * sent as asked, a number of seconds, and the ID token's `auth_time` must then be that recent. Another `max_age`
+     * is refused (`400`).
      */
     public function beginSignIn(ServerRequestInterface $request): ResponseInterface
     {
-        $path = self::query($request)['return_to'][0] ?? null;
+        $query = self::query($request);
+        $path = $query['return_to'][0] ?? null;
         try {
             $returnTo = $path === null ? ReturnTo::root() : ReturnTo::fromPath($path);
         } catch (InvalidArgumentException) {
             return $this->page(StatusCodeInterface::STATUS_BAD_REQUEST, 'return_to is not a local path.');
         }
+        $maxAge = $query['max_age'][0] ?? null;
+        if ($maxAge !== null && preg_match('/^\d{1,9}$/D', $maxAge) !== 1) {
+            return $this->page(StatusCodeInterface::STATUS_BAD_REQUEST, 'max_age is a number of seconds.');
+        }
 
         try {
-            $attempt = SignInAttempt::begin(self::random(), self::random(), self::random(), $returnTo);
+            $attempt = SignInAttempt::begin(
+                self::random(),
+                self::random(),
+                self::random(),
+                $returnTo,
+                $this->advertised($query['acr_values'][0] ?? null),
+                $maxAge === null ? null : (int) $maxAge,
+            );
             $location = $this->authorizationUrl($attempt);
             $this->attempts->put(
                 Sealing::sealAttempt($this->settings->sessionKeys, $attempt),
@@ -232,6 +254,9 @@ final class Authentication
      * and userinfo checked, the session made behind a new handle in `__Host-clavia_session`, and the browser sent
      * (`303`) to its return path. A refusal answers the sign-in-failed page. The attempt cookie goes, whatever
      * happens.
+     *
+     * The session the browser had, if any, ends once the new one is made: a step-up, or a second sign-in, replaces
+     * it (§5.5).
      */
     public function completeSignIn(ServerRequestInterface $request): ResponseInterface
     {
@@ -258,6 +283,11 @@ final class Authentication
                 $this->settings->idleLifetime,
                 SessionIndex::of($session->sid, $person->sub),
             );
+            // A step-up, or a second sign-in: the new session replaces the one this browser had (§5.5).
+            $previous = Handle::fromCookie($this->readCookie($request, $this->sessionCookie()));
+            if ($previous !== null) {
+                $this->sessions->destroy($previous->digest());
+            }
         } catch (SignInRefused $refused) {
             return $this->failed($refused, $request, [$clear]);
         }
@@ -604,6 +634,13 @@ final class Authentication
         if ($this->settings->audience !== null) {
             $parameters['audience'] = $this->settings->audience;
         }
+        // A step-up (RFC 9470 §4): the level, kept only when advertised, and how recent the sign-in must be.
+        if ($attempt->acrValues !== null) {
+            $parameters['acr_values'] = $attempt->acrValues;
+        }
+        if ($attempt->maxAge !== null) {
+            $parameters['max_age'] = (string) $attempt->maxAge;
+        }
 
         $pushed = $document->endpoint(self::PUSHED);
         if ($pushed === null) {
@@ -702,6 +739,15 @@ final class Authentication
             throw self::providerError();
         }
         $claims = $this->idTokenClaims($idToken, $attempt->nonce, $document);
+        // With max_age asked for, the sign-in must be that recent (OpenID Connect Core §3.1.3.7, step 13).
+        /** @var mixed $authTime */
+        $authTime = $claims['auth_time'] ?? null;
+        if (
+            $attempt->maxAge !== null
+            && (!is_int($authTime) || $this->http->now() - $authTime > $attempt->maxAge + self::LEEWAY)
+        ) {
+            throw self::providerError();
+        }
 
         $userinfoEndpoint = $document->endpoint(self::USERINFO) ?? throw self::providerError();
         [$userinfo] = $this->call(fn (): array => $this->http->getJson(
@@ -811,6 +857,32 @@ final class Authentication
         }
 
         throw new LogicException('onSignedIn returns [\'data\' => …], null, or false to refuse the sign-in.');
+    }
+
+    /**
+     * The `acr_values` asked for, kept only when discovery's `acr_values_supported` lists every value (§5.1, step
+     * 1), or null: none asked for, or one the issuer does not offer.
+     *
+     * @throws SignInRefused when discovery cannot be read
+     */
+    private function advertised(?string $asked): ?string
+    {
+        $values = self::scopes($asked ?? '');
+        if ($values === []) {
+            return null;
+        }
+        /** @var mixed $supported */
+        $supported = $this->document()->metadata['acr_values_supported'] ?? null;
+        if (!is_array($supported)) {
+            return null;
+        }
+        foreach ($values as $value) {
+            if (!in_array($value, $supported, true)) {
+                return null;
+            }
+        }
+
+        return implode(' ', $values);
     }
 
     /**

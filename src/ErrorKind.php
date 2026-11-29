@@ -22,6 +22,7 @@ namespace Clavia\Sdk;
  *     ErrorKind::IssuerUnavailable => StatusCodeInterface::STATUS_SERVICE_UNAVAILABLE,
  *     ErrorKind::TokenRefused => StatusCodeInterface::STATUS_UNAUTHORIZED, // or $error->status()
  *     ErrorKind::SignInRefused => StatusCodeInterface::STATUS_BAD_GATEWAY,  // or $error->status()
+ *     ErrorKind::StepUpRequired => StatusCodeInterface::STATUS_SEE_OTHER,  // to $error->signInPath(…)
  * };
  * ```
  */
@@ -35,4 +36,7 @@ enum ErrorKind: string
 
     /** A sign-in did not complete: {@see Application\SignInRefused}. */
     case SignInRefused = 'SignInRefused';
+
+    /** An API asked for a stronger sign-in (RFC 9470 §3): {@see Application\StepUpRequired}. */
+    case StepUpRequired = 'StepUpRequired';
 }

@@ -8,8 +8,8 @@ All notable changes to this package are recorded here. It follows
 ### Added
 
 - `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). A person can sign in, and the application
-  can read their session and call an API with a token that stays fresh; a session ended at the issuer ends here too;
-  sign-out and step-up arrive in the next releases.
+  can read their session and call an API with a token that stays fresh; a session ended at the issuer ends here too,
+  and an API asking for a stronger sign-in leads to a step-up; sign-out arrives in the next release.
   - **`Authentication`**, with `beginSignIn()` and `completeSignIn()` (#19), PSR-7 in and out, as clavia's
     `docs/design/sdks.md` §5.1 says:
     - the sign-in makes a `state`, a `nonce` and a PKCE verifier (S256), keeps the attempt for ten minutes, sealed,
@@ -51,6 +51,15 @@ All notable changes to this package are recorded here. It follows
     `{appUrl}{base}/backchannel-logout` as the client's back-channel logout URI. `Authentication` now takes a
     `ReplayCache` after the attempt store, where the tokens are remembered: `RedisReplayCache` in production,
     `InMemoryReplayCache::forDevelopment()` in development.
+  - **Step-up** (#22), as §5.5 says:
+    - `StepUpRequired::fromResponse()` reads an API's answer: a `401` whose `Bearer` or `DPoP` challenge says
+      `error="insufficient_user_authentication"` (RFC 9470 §3) is a `StepUpRequired`, with its `acrValues` and
+      `maxAge`; any other answer is null. It joins the closed set as `ErrorKind::StepUpRequired`, and its
+      `signInPath()` is the sign-in route asking for that level, with the page to come back to;
+    - the sign-in route takes `acr_values`, sent only when discovery's `acr_values_supported` lists every value, and
+      `max_age`, a number of seconds (`400` otherwise), after which the ID token's `auth_time` must be that recent
+      (OpenID Connect Core §3.1.3.7);
+    - the callback ends the session the browser already had once the new one is made, so a step-up replaces it.
   - **`RequireSession`**, a PSR-15 middleware: the request goes on with its `CurrentSession` as the attribute
     `RequireSession::ATTRIBUTE`, or the browser is sent `303` to `{base}/sign-in` with the page it asked for as
     `return_to` (`/` when that is not a local path).
