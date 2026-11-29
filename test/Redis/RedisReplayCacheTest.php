@@ -65,12 +65,16 @@ final class RedisReplayCacheTest extends ReplayCacheContract
 
     public function testRedisThatCannotBeReachedIsAFailureNotAClaim(): void
     {
-        $redis = self::redis();
-        $redis->close();
+        // A client whose Redis is not there (it connects on its first command): ext-redis throws, and the cache
+        // says it cannot answer rather than that the value was seen.
+        $redis = new Redis(['host' => '127.0.0.1', 'port' => 1, 'connectTimeout' => 0.5]);
 
-        $this->expectException(RuntimeException::class);
-
-        (new RedisReplayCache($redis))->claim('closed:' . bin2hex(random_bytes(8)), 60);
+        try {
+            (new RedisReplayCache($redis))->claim('unreachable:' . bin2hex(random_bytes(8)), 60);
+            self::fail('A Redis that is not there claimed a value.');
+        } catch (RuntimeException $error) {
+            self::assertSame('The replay cache could not be reached.', $error->getMessage());
+        }
     }
 
     public function testAClientInATransactionIsAFailureNotAClaim(): void
