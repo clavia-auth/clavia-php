@@ -52,7 +52,8 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
 - `examples/api` is an API on the SDK alone, under PHP's built-in server; `test/E2e` drives it against Clavia's
   end-to-end stack (`composer test-e2e`, test/E2e/README.md), which `.github/workflows/e2e.yml` starts from the release
   `composer.json` states (`extra.clavia.release`) and from `edge`. PHPCS and Psalm cover `examples` too.
-- `src/Redis` holds the adapters on `ext-redis`; `src/Testing` the contracts published for an application's own
+- `src/Redis` holds the adapters on `ext-redis` (the replay cache, the session and attempt stores; Redis 7.0 or
+  later, not a Cluster); `src/Testing` the contracts published for an application's own
   adapters (`ReplayCacheContract`, `SessionStoreContract`, `AttemptStoreContract`), which the SDK's own run too.
   `test/Redis` runs them against a real Redis at `CLAVIA_TEST_REDIS` (`composer test-redis`; CI starts a Redis
   service): `composer check` needs no service.
