@@ -8,6 +8,6 @@ All notable changes to this package are recorded here. It follows
 ### Added
 
 - The package, `clavia-auth/clavia-php`, for PHP 8.4 and later, with its toolchain: PHPCS, Psalm and PHPUnit, run
-  by CI on PHP 8.4 and 8.5 with the lowest and the highest dependencies, and a release workflow for tags.
+  by CI on PHP 8.4 and 8.5 (the tests with the lowest dependencies too), and a release workflow for tags.
 
 [Unreleased]: https://github.com/clavia-auth/clavia-php/commits/main

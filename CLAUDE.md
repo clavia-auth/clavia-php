@@ -43,8 +43,8 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   no service.
 - `.docheader` is the header every PHP file starts with (`test/Unit/LicenseHeaderTest.php`, over `src`, `test`
   and `examples`).
-- `.github/workflows/ci.yml` runs `composer check` on PHP 8.4 and 8.5, with the lowest and the highest
-  dependencies the ranges allow; `release.yml` turns a tag into a GitHub release once it is checked (Packagist
+- `.github/workflows/ci.yml` runs `composer check` on PHP 8.4 and 8.5 with the highest dependencies the ranges
+  allow, and the tests with the lowest; `release.yml` turns a tag into a GitHub release once it is checked (Packagist
   reads the tag itself); `board.yml` and `claude.yml` are the backlog's.
 
 ## Rules

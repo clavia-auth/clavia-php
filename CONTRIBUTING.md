@@ -47,11 +47,12 @@ PHP 8.4 or later and Composer 2, then `composer install`.
 | `composer static-analysis` | Psalm, level 1, no baseline                                         |
 | `composer test`            | PHPUnit                                                             |
 
-CI runs `composer check` on PHP 8.4 and 8.5, each with the lowest and the highest versions of the dependencies
-`composer.json` allows. To try the lowest locally:
+CI runs `composer check` on PHP 8.4 and 8.5 with the highest versions of the dependencies `composer.json`
+allows, and the tests with the lowest (the tools' own lowest versions are not the package's concern). To try the
+lowest locally:
 
 ```bash
-composer update --prefer-lowest --prefer-stable && composer check
+composer update --prefer-lowest --prefer-stable && composer test
 composer update   # back to the highest
 ```
 

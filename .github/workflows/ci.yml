@@ -44,4 +44,11 @@ jobs:
         run: composer validate --strict
 
       - name: Coding standard, static analysis, tests
+        if: matrix.dependencies == 'highest'
         run: composer check
+
+      # The lowest versions this package accepts, its tests only: the tools' own lowest versions are not its
+      # concern (Psalm 6.15, the lowest its range allows, crashes on PHP 8.5 through its amphp dependencies).
+      - name: Tests
+        if: matrix.dependencies == 'lowest'
+        run: composer test
