@@ -85,6 +85,10 @@ use const PHP_QUERY_RFC3986;
  *   and so the cookie, never changes.
  * - {@see RequireSession} is the PSR-15 middleware for the pages that need a person.
  *
+ * And to sign out (§5.3), {@see Authentication::signOut()} serves `POST {base}/sign-out`, from a form of the
+ * application's own pages: the session ends here, its refresh token is given back, and the browser goes to the
+ * issuer to end its session there too. There is no `GET` sign-out: an image tag on any site could fire one.
+ *
  * Sessions also end from the issuer (§5.4, §5.5):
  *
  * - {@see Authentication::backChannelLogout()} serves `POST {base}/backchannel-logout`, where the issuer posts a
@@ -130,6 +134,10 @@ use const PHP_QUERY_RFC3986;
  * $session = $authentication->session($request);       // a CurrentSession, or null: send the person to sign in
  * $token = $authentication->accessToken($request);     // a string, or null; SignInRefused when the issuer fails
  * ```
+ *
+ * ```html
+ * <form method="post" action="/auth/sign-out"><button>Sign out</button></form>
+ * ```
  */
 final class Authentication
 {
@@ -155,6 +163,8 @@ final class Authentication
     private const string PUSHED = 'pushed_authorization_request_endpoint';
     private const string TOKEN = 'token_endpoint';
     private const string USERINFO = 'userinfo_endpoint';
+    private const string REVOCATION = 'revocation_endpoint';
+    private const string END_SESSION = 'end_session_endpoint';
 
     /** The parameters of an authorization response that may appear once only (RFC 6749 §3.1). */
     private const array SINGLE = ['iss', 'state', 'code', 'error'];
@@ -371,6 +381,63 @@ final class Authentication
 
             return $tokens->accessToken;
         });
+    }
+
+    /**
+     * `POST {base}/sign-out` (§5.3, §7 _A session is fixed by nobody_). A request whose `Origin` is not `appUrl`'s
+     * is refused (`403`) and changes nothing: browsers send `Origin` on every `POST`, so one without it, or with
+     * `null`, is not the application's own form, and a sign-out another site could fire would sign anyone out.
+     *
+     * Otherwise the session is ended first, so it is gone whatever happens next; then its refresh token is revoked
+     * (RFC 7009), best effort: a failure is logged by endpoint, problem and status and the sign-out goes on, since
+     * the token dies with its family anyway. The browser is sent (`303`) to the issuer's end-session endpoint with
+     * `id_token_hint`, `client_id`, `post_logout_redirect_uri` ({@see Settings::signedOutUrl()}) and a `state`
+     * (OpenID Connect RP-Initiated Logout 1.0 §2); to `signedOutPath` itself when there was no session or the issuer
+     * names no such endpoint. The session cookie is cleared on every sign-out.
+     *
+     * Example:
+     *
+     * ```php
+     * $response = $authentication->signOut($request);   // 303, or 403 from another origin
+     * ```
+     *
+     * @throws RuntimeException when the session store cannot answer
+     */
+    public function signOut(ServerRequestInterface $request): ResponseInterface
+    {
+        if ($request->getHeaderLine('Origin') !== $this->settings->appUrl) {
+            return $this->page(StatusCodeInterface::STATUS_FORBIDDEN, 'Forbidden.');
+        }
+
+        $clear = $this->cookie($this->sessionCookie(), '', 0);
+        $signedOut = $this->settings->signedOutUrl();
+        $handle = Handle::fromCookie($this->readCookie($request, $this->sessionCookie()));
+        if ($handle === null) {
+            return $this->redirect($signedOut, [$clear]);
+        }
+        $key = $handle->digest();
+        // Ended first: whatever happens next, the session is gone here.
+        $sealed = $this->sessions->destroy($key);
+        $session = $sealed === null ? null : Sealing::openSession($this->settings->sessionKeys, $key, $sealed);
+        if ($session === null) {
+            return $this->redirect($signedOut, [$clear]);
+        }
+
+        $document = $this->documentOrNull();
+        if ($session->tokens->refreshToken !== null && $document !== null) {
+            $this->revoke($document, $session->tokens->refreshToken);
+        }
+        $endSession = $document?->endpoint(self::END_SESSION);
+        if ($endSession === null) {
+            return $this->redirect($signedOut, [$clear]);
+        }
+
+        return $this->redirect(self::withQuery($endSession, [
+            'id_token_hint' => $session->tokens->idToken,
+            'client_id' => $this->settings->clientId,
+            'post_logout_redirect_uri' => $signedOut,
+            'state' => self::random(),
+        ]), [$clear]);
     }
 
     /**
@@ -996,6 +1063,38 @@ final class Authentication
     }
 
     /** @throws SignInRefused */
+    /**
+     * \$refreshToken given back (RFC 7009 §2.1), with the client's authentication, when the issuer names a
+     * revocation endpoint. Best effort: a failure is logged already, by endpoint, problem and status, and the
+     * sign-out goes on.
+     */
+    private function revoke(DiscoveryDocument $document, #[SensitiveParameter] string $refreshToken): void
+    {
+        $endpoint = $document->endpoint(self::REVOCATION);
+        if ($endpoint === null) {
+            return;
+        }
+        [$form, $headers] = $this->authenticated([
+            'token' => $refreshToken,
+            'token_type_hint' => 'refresh_token',
+        ], false);
+        try {
+            $this->http->postFormForStatus(self::REVOCATION, $endpoint, $form, $headers);
+        } catch (IssuerUnavailable) {
+            // Logged by IssuerHttp; the session is already gone here.
+        }
+    }
+
+    /** Discovery, or null when it cannot be read (the failure logged already): a sign-out goes on without it. */
+    private function documentOrNull(): ?DiscoveryDocument
+    {
+        try {
+            return $this->discovery->document();
+        } catch (IssuerUnavailable) {
+            return null;
+        }
+    }
+
     private function document(): DiscoveryDocument
     {
         return $this->call(fn (): DiscoveryDocument => $this->discovery->document());

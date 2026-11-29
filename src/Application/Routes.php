@@ -29,6 +29,8 @@ use function substr;
  * - `GET {base}/sign-in?return_to=/path`: {@see Authentication::beginSignIn()};
  * - `GET {base}/callback`: {@see Authentication::completeSignIn()}, the redirect URI to register,
  *   `{appUrl}{base}/callback`;
+ * - `POST {base}/sign-out`: {@see Authentication::signOut()}, from a form of the application's own pages. There is
+ *   no `GET` sign-out: an image tag on any site could fire one (`405`);
  * - `POST {base}/backchannel-logout`: {@see Authentication::backChannelLogout()}, the back-channel logout URI to
  *   register, `{appUrl}{base}/backchannel-logout`.
  *
@@ -50,6 +52,7 @@ final readonly class Routes implements RequestHandlerInterface
     private const array ROUTES = [
         'sign-in' => RequestMethodInterface::METHOD_GET,
         'callback' => RequestMethodInterface::METHOD_GET,
+        'sign-out' => RequestMethodInterface::METHOD_POST,
         'backchannel-logout' => RequestMethodInterface::METHOD_POST,
     ];
 
@@ -77,6 +80,7 @@ final readonly class Routes implements RequestHandlerInterface
 
         return match ($route) {
             'sign-in' => $this->authentication->beginSignIn($request),
+            'sign-out' => $this->authentication->signOut($request),
             'backchannel-logout' => $this->authentication->backChannelLogout($request),
             default => $this->authentication->completeSignIn($request),
         };

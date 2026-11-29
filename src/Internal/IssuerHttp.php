@@ -46,7 +46,8 @@ use const PHP_QUERY_RFC1738;
 
 /**
  * Every call to the issuer goes through here: to a URL the issuer permits (https), with `GET` or a form `POST`,
- * following no redirect, and taking only a `200` with a JSON object. A failure is logged by endpoint, problem and
+ * following no redirect, and taking only a `200` with a JSON object (or, for a token revocation, a `200` alone:
+ * {@see IssuerHttp::postFormForStatus()}). A failure is logged by endpoint, problem and
  * status, never by body, and raised as an {@see IssuerUnavailable}. Of a form `POST` answered `400` or `401`, the
  * OAuth 2.0 error answer (RFC 6749 §5.2), the `error` code alone is read, so a refused refresh token
  * (`invalid_grant`) can be told from an outage; never its `error_description`.
@@ -107,6 +108,35 @@ final readonly class IssuerHttp
         #[SensitiveParameter] array $headers = [],
         int $status = StatusCodeInterface::STATUS_OK,
     ): array {
+        return $this->send($endpoint, $url, $this->form($url, $form, $headers), $status, true);
+    }
+
+    /**
+     * A form posted to \$url, taken when it is answered `200`, whatever its body: a token revocation's answer
+     * (RFC 7009 §2.2), whose content the client ignores. Anything else fails as {@see IssuerHttp::postForm()} does.
+     *
+     * @param array<string, string> $form
+     * @param array<string, string> $headers
+     * @throws IssuerUnavailable
+     */
+    public function postFormForStatus(
+        string $endpoint,
+        string $url,
+        #[SensitiveParameter] array $form,
+        #[SensitiveParameter] array $headers = [],
+    ): void {
+        $this->exchange($endpoint, $url, $this->form($url, $form, $headers), StatusCodeInterface::STATUS_OK, true);
+    }
+
+    /**
+     * @param array<string, string> $form
+     * @param array<string, string> $headers
+     */
+    private function form(
+        string $url,
+        #[SensitiveParameter] array $form,
+        #[SensitiveParameter] array $headers,
+    ): RequestInterface {
         $request = $this->requests->createRequest(RequestMethodInterface::METHOD_POST, $url)
             ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
             ->withBody($this->streams->createStream(http_build_query($form, '', '&', PHP_QUERY_RFC1738)));
@@ -114,7 +144,7 @@ final readonly class IssuerHttp
             $request = $request->withHeader($name, $value);
         }
 
-        return $this->send($endpoint, $url, $request, $status, true);
+        return $request;
     }
 
     /**
@@ -128,6 +158,41 @@ final readonly class IssuerHttp
         int $expected = StatusCodeInterface::STATUS_OK,
         bool $oauth = false,
     ): array {
+        $response = $this->exchange($endpoint, $url, $request, $expected, $oauth);
+        $status = $response->getStatusCode();
+        if (!self::isJson($response->getHeaderLine('Content-Type'))) {
+            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status));
+        }
+
+        $body = (string) $response->getBody();
+        try {
+            // Decoded twice: once as objects, to tell `{}` from `[]`, once as arrays to read.
+            $object = json_decode($body, false, 64, JSON_THROW_ON_ERROR);
+            /** @var mixed $json */
+            $json = json_decode($body, true, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException $cause) {
+            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status, $cause));
+        }
+        if (!$object instanceof stdClass || !is_array($json)) {
+            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status));
+        }
+
+        /** @var array<string, mixed> $json an object's members, keyed by name */
+        return [$json, $response];
+    }
+
+    /**
+     * \$request sent to a URL the issuer permits, following no redirect, and its response when it is \$expected.
+     *
+     * @throws IssuerUnavailable
+     */
+    private function exchange(
+        string $endpoint,
+        string $url,
+        RequestInterface $request,
+        int $expected,
+        bool $oauth,
+    ): ResponseInterface {
         if (!$this->issuer->permits($url)) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::InsecureUrl));
         }
@@ -156,25 +221,8 @@ final readonly class IssuerHttp
                 new IssuerUnavailable($endpoint, IssuerProblem::UnexpectedStatus, $status, null, $code),
             );
         }
-        if (!self::isJson($response->getHeaderLine('Content-Type'))) {
-            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status));
-        }
 
-        $body = (string) $response->getBody();
-        try {
-            // Decoded twice: once as objects, to tell `{}` from `[]`, once as arrays to read.
-            $object = json_decode($body, false, 64, JSON_THROW_ON_ERROR);
-            /** @var mixed $json */
-            $json = json_decode($body, true, 64, JSON_THROW_ON_ERROR);
-        } catch (JsonException $cause) {
-            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status, $cause));
-        }
-        if (!$object instanceof stdClass || !is_array($json)) {
-            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status));
-        }
-
-        /** @var array<string, mixed> $json an object's members, keyed by name */
-        return [$json, $response];
+        return $response;
     }
 
     /** Logs $error by endpoint, problem, status and `error` code, and hands it back to be thrown. */

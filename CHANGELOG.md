@@ -8,8 +8,8 @@ All notable changes to this package are recorded here. It follows
 ### Added
 
 - `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). A person can sign in, and the application
-  can read their session and call an API with a token that stays fresh; a session ended at the issuer ends here too,
-  and an API asking for a stronger sign-in leads to a step-up; sign-out arrives in the next release.
+  can read their session and call an API with a token that stays fresh, and sign out; a session ended at the issuer
+  ends here too, and an API asking for a stronger sign-in leads to a step-up.
   - **`Authentication`**, with `beginSignIn()` and `completeSignIn()` (#19), PSR-7 in and out, as clavia's
     `docs/design/sdks.md` §5.1 says:
     - the sign-in makes a `state`, a `nonce` and a PKCE verifier (S256), keeps the attempt for ten minutes, sealed,
@@ -40,6 +40,20 @@ All notable changes to this package are recorded here. It follows
     - an `invalid_grant` ends the session, and `accessToken()` gives null, so the person signs in again. Any other
       failure throws `SignInRefused` (`provider_error` or `unreachable`) and keeps the session, since its refresh
       token was not spent. A session without a refresh token ends with its access token.
+  - **`Authentication::signOut()`** (#21), `POST {base}/sign-out`, as §5.3 says:
+    - a request whose `Origin` is not exactly `appUrl` (scheme, host and port), or that has none, is refused with
+      `403` and changes nothing; any other method than `POST` is a `405`: an image tag on another site cannot sign
+      anyone out. Since a browser leaves its scheme's default port out of `Origin`, `Settings` refuses an `appUrl`
+      that writes it (`:443` for https, `:80` for http), rather than let every sign-out fail (#42);
+    - the session is destroyed first, then its refresh token revoked (RFC 7009, `token_type_hint=refresh_token`,
+      with the client's authentication) when discovery names a revocation endpoint. Best effort: a failure is logged
+      by endpoint, problem and status, and the sign-out goes on;
+    - the browser is sent `303` to the end-session endpoint (OpenID Connect RP-Initiated Logout 1.0) with
+      `id_token_hint`, `client_id`, `post_logout_redirect_uri` (`appUrl` + `signedOutPath`) and a new `state`; to
+      `signedOutPath` itself when there is no session, or the issuer names no end-session endpoint. The session
+      cookie is cleared in every case.
+
+    Register `appUrl` + `signedOutPath` (`/` by default) as the client's post-logout redirect URI.
   - **`Authentication::backChannelLogout()`** (#22), as §5.4 says: `POST {base}/backchannel-logout` takes the logout
     token the issuer posts whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning), and
     ends every session of its `sid`, or of its `sub` when it names no `sid`. The token is checked as OpenID Connect
@@ -70,10 +84,11 @@ All notable changes to this package are recorded here. It follows
     `client_secret_post`), `appUrl` (an https origin; plain http only to this machine, in development), the session
     keys, `withScopes()` (`openid profile email` by default, `openid` always), `withAudience()`,
     `withAbsoluteLifetime()` (7 days by default, 5 minutes to 90 days), `withIdleLifetime()` (1 day by default, 1
-    minute to the absolute lifetime; left at its default, never longer than it) and `withBase()` (`/auth`).
+    minute to the absolute lifetime; left at its default, never longer than it), `withBase()` (`/auth`) and
+    `withSignedOutPath()` (`/`, a local path; `signedOutUrl()` is `appUrl` and it).
     `Settings::fromEnvironment()` reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`, `CLAVIA_APP_URL`
     and `CLAVIA_SESSION_KEY`.
-  - **`Routes`**, a PSR-15 handler serving `GET {base}/sign-in`, `GET {base}/callback` and
+  - **`Routes`**, a PSR-15 handler serving `GET {base}/sign-in`, `GET {base}/callback`, `POST {base}/sign-out` and
     `POST {base}/backchannel-logout`; any other path is a `404`, another method a `405`.
   - **`SignInRefused`**, with its `SignInRefusal` (`unknown_attempt`, `access_denied`, `provider_error`,
     `unreachable`) and `status()`, joins the closed set as `ErrorKind::SignInRefused`. It keeps the issuer's `error`

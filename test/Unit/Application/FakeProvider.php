@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Clavia\Sdk\Test\Unit\Application;
 
 use Clavia\Sdk\Test\Unit\Api\Tokens;
+use Closure;
 use Fiber;
 use Fig\Http\Message\RequestMethodInterface;
 use Fig\Http\Message\StatusCodeInterface;
@@ -63,7 +64,8 @@ use const PHP_URL_QUERY;
 /**
  * A fake OpenID Connect provider behind a PSR-18 client, as `@clavia-auth/core`'s `fakeProvider()`: discovery,
  * pushed authorization requests, the authorization endpoint (as a browser reaches it, through `authorize()`), the
- * token endpoint, userinfo and the JWKS, signing with the keys of {@see Tokens}. It checks what a real one would
+ * token endpoint, userinfo, the JWKS, token revocation and an end-session endpoint (named in discovery; the browser
+ * is never sent there in a test), signing with the keys of {@see Tokens}. It checks what a real one would
  * (client authentication, PKCE S256, the redirect URI, codes used once), and can be told to answer wrongly, so each
  * check the SDK makes is tested against an attack.
  */
@@ -80,6 +82,8 @@ final class FakeProvider implements ClientInterface
     public const string TOKEN = self::ISSUER . '/oauth2/token';
     public const string USERINFO = self::ISSUER . '/userinfo';
     public const string JWKS = self::ISSUER . '/.well-known/jwks.json';
+    public const string REVOKE = self::ISSUER . '/oauth2/revoke';
+    public const string END_SESSION = self::ISSUER . '/logout';
 
     /** @var list<array{method: string, url: string, headers: array<array-key, array<array-key, string>>, form: array<array-key, mixed>}> */
     public array $requests = [];
@@ -122,6 +126,15 @@ final class FakeProvider implements ClientInterface
      * fibers (other requests) run.
      */
     public bool $suspendRefresh = false;
+
+    /** @var list<string> the tokens given back at the revocation endpoint (RFC 7009), in order */
+    public array $revokedTokens = [];
+
+    /** The status the next revocation is answered with, instead of `200` and an empty body; null for `200`. */
+    public ?int $revocationStatus = null;
+
+    /** @var (Closure(): void)|null called as a revocation request arrives, to see what the SDK has done by then */
+    public ?Closure $onRevocation = null;
 
     /** @var list<string> the URLs that answer nothing, as a network down */
     public array $down = [];
@@ -316,6 +329,7 @@ final class FakeProvider implements ClientInterface
             'POST ' . self::PAR => $this->pushedRequest($request, $form),
             'POST ' . self::TOKEN => $this->token($request, $form),
             'GET ' . self::USERINFO => $this->userinfoAnswer($request),
+            'POST ' . self::REVOKE => $this->revocation($request, $form),
             default => $this->json(['error' => 'not_found'], StatusCodeInterface::STATUS_NOT_FOUND),
         };
     }
@@ -329,6 +343,8 @@ final class FakeProvider implements ClientInterface
             'token_endpoint' => self::TOKEN,
             'userinfo_endpoint' => self::USERINFO,
             'jwks_uri' => self::JWKS,
+            'revocation_endpoint' => self::REVOKE,
+            'end_session_endpoint' => self::END_SESSION,
             'authorization_response_iss_parameter_supported' => $this->issParameter,
             'response_types_supported' => ['code'],
             'subject_types_supported' => ['public'],
@@ -423,6 +439,35 @@ final class FakeProvider implements ClientInterface
         }
 
         return $this->tokens($known['scope'], $refreshToken, $this->refreshIdToken ? $this->issueIdToken([]) : null);
+    }
+
+    /**
+     * Token revocation (RFC 7009 §2): the client authenticated, the token's family revoked, and `200` with an empty
+     * body and no content type, as §2.2 allows; or the status the test set, once.
+     *
+     * @param array<array-key, mixed> $form
+     */
+    private function revocation(RequestInterface $request, array $form): ResponseInterface
+    {
+        if ($this->onRevocation !== null) {
+            ($this->onRevocation)();
+        }
+        if (!$this->authenticated($request, $form)) {
+            return $this->oauthError('invalid_client', StatusCodeInterface::STATUS_UNAUTHORIZED);
+        }
+        $status = $this->revocationStatus;
+        $this->revocationStatus = null;
+        if ($status !== null) {
+            return $this->oauthError('temporarily_unavailable', $status);
+        }
+        $token = (string) ($form['token'] ?? '');
+        $this->revokedTokens[] = $token;
+        $known = $this->refreshTokens[$token] ?? null;
+        if ($known !== null) {
+            $this->revoked[$known['family']] = true;
+        }
+
+        return $this->factory->createResponse(StatusCodeInterface::STATUS_OK);
     }
 
     private function newRefreshToken(string $scope, string $family): string
