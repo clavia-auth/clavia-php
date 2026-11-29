@@ -1,0 +1,39 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk;
+
+use Throwable;
+
+/**
+ * Every error the SDK raises on purpose: a closed set, each member naming its kind, so an application handles
+ * each one and a `match` over {@see ErrorKind} is exhaustive (clavia's `docs/design/sdks.md` §2, _Errors_).
+ *
+ * The SDK's own classes are the only implementations: an application catches this interface, it does not
+ * implement it. No message carries a token, a secret, a code, a proof or a provider's own words.
+ *
+ * Example:
+ *
+ * ```php
+ * try {
+ *     $document = $discovery->document();
+ * } catch (ClaviaError $error) {
+ *     $logger->error('Clavia refused: {kind}', ['kind' => $error->kind()->value]);
+ *     return match ($error->kind()) {
+ *         ErrorKind::IssuerUnavailable => $responses->createResponse(StatusCodeInterface::STATUS_SERVICE_UNAVAILABLE),
+ *     };
+ * }
+ * ```
+ */
+interface ClaviaError extends Throwable
+{
+    public function kind(): ErrorKind;
+}

@@ -1,0 +1,301 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk\Test\Unit;
+
+use Clavia\Sdk\Discovery;
+use Clavia\Sdk\Issuer;
+use Clavia\Sdk\IssuerProblem;
+use Clavia\Sdk\IssuerUnavailable;
+use Clavia\Sdk\KeySet;
+use Clavia\Sdk\Test\Unit\Fake\ArrayCache;
+use Clavia\Sdk\Test\Unit\Fake\FakeClock;
+use Clavia\Sdk\Test\Unit\Fake\FakeHttpClient;
+use Clavia\Sdk\Test\Unit\Fake\RecordingLogger;
+use Fig\Http\Message\StatusCodeInterface;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Override;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Psr\SimpleCache\CacheInterface;
+
+use function is_array;
+
+final class KeySetTest extends TestCase
+{
+    private const string ISSUER = 'https://auth.example.com';
+    private const string WELL_KNOWN = 'https://auth.example.com/.well-known/openid-configuration';
+    private const string JWKS = 'https://auth.example.com/.well-known/jwks.json';
+
+    private FakeHttpClient $http;
+    private FakeClock $clock;
+    private RecordingLogger $logger;
+
+    #[Override]
+    protected function setUp(): void
+    {
+        $this->http = new FakeHttpClient();
+        $this->clock = new FakeClock();
+        $this->logger = new RecordingLogger();
+        $this->http->answer(
+            self::WELL_KNOWN,
+            $this->http->json(['issuer' => self::ISSUER, 'jwks_uri' => self::JWKS]),
+        );
+    }
+
+    public function testAKeyIsPickedByKid(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a'), self::key('b')]]));
+
+        $key = $this->keys()->key('b');
+
+        self::assertNotNull($key);
+        self::assertSame('b', $key->get('kid'));
+        self::assertSame('EC', $key->get('kty'));
+    }
+
+    public function testTheSetIsKeptAndFetchedAgainOnceStale(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+        $keys = $this->keys();
+
+        $keys->key('a');
+        $this->clock->advance(KeySet::FRESH_SECONDS - 1);
+        $keys->key('a');
+        self::assertSame(1, $this->http->sent(self::JWKS));
+
+        $this->clock->advance(1);
+        $keys->key('a');
+        self::assertSame(2, $this->http->sent(self::JWKS));
+    }
+
+    public function testAnUnknownKidFetchesTheSetAgainAtMostOnceAMinute(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+        $keys = $this->keys();
+        $keys->key('a');
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+
+        self::assertNull($keys->key('unknown'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
+
+        for ($i = 0; $i < 100; ++$i) {
+            self::assertNull($keys->key('made-up-' . $i));
+        }
+        $this->clock->advance(KeySet::REFETCH_SECONDS - 1);
+        self::assertNull($keys->key('unknown'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
+
+        $this->clock->advance(1);
+        self::assertNull($keys->key('unknown'));
+        self::assertSame(3, $this->http->sent(self::JWKS));
+    }
+
+    public function testAnUnknownKidRightAfterAFetchIsRefusedWithoutAnother(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+
+        self::assertNull($this->keys()->key('unknown'));
+        self::assertSame(1, $this->http->sent(self::JWKS));
+    }
+
+    public function testAKeyRotatedInIsFoundByTheRefetch(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('old')]]),
+            $this->http->json(['keys' => [self::key('old'), self::key('new')]]),
+        );
+        $keys = $this->keys();
+        $keys->key('old');
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+
+        self::assertSame('new', $keys->key('new')?->get('kid'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
+    }
+
+    public function testTheLimitHoldsAcrossProcessesSharingTheCache(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+        $cache = new ArrayCache();
+
+        $this->keys($cache)->key('a');
+        self::assertNull($this->keys($cache)->key('unknown'));
+        self::assertSame('a', $this->keys($cache)->key('a')?->get('kid'));
+
+        self::assertSame(1, $this->http->sent(self::JWKS));
+        self::assertSame(1, $this->http->sent(self::WELL_KNOWN));
+    }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function dropped(): iterable
+    {
+        yield 'an encryption key' => [['use' => 'enc'] + self::key('dropped')];
+        yield 'a use that is not a string' => [['use' => ['sig']] + self::key('dropped')];
+        yield 'a private EC key' => [['d' => 'c2VjcmV0'] + self::key('dropped')];
+        yield 'a private RSA key' => [[
+            'kty' => 'RSA',
+            'kid' => 'dropped',
+            'n' => 'bW9kdWx1cw',
+            'e' => 'AQAB',
+            'p' => 'c2VjcmV0',
+            'q' => 'c2VjcmV0',
+        ]];
+        yield 'a symmetric key' => [['kty' => 'oct', 'kid' => 'dropped', 'alg' => 'HS256']];
+        yield 'a symmetric key with its secret' => [['kty' => 'oct', 'kid' => 'dropped', 'k' => 'c2VjcmV0']];
+        yield 'a key with no kty' => [['kid' => 'dropped', 'x' => 'eA']];
+        yield 'a kid that is not a string' => [['kid' => 7] + self::key('dropped')];
+    }
+
+    /** @param array<string, mixed> $key */
+    #[DataProvider('dropped')]
+    public function testOnlyPublicSigningKeysAreKept(array $key): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [$key, self::key('kept'), 'not a key']]));
+        $keys = $this->keys();
+
+        self::assertNull($keys->key('dropped'));
+        self::assertSame('kept', $keys->key('kept')?->get('kid'));
+    }
+
+    public function testAKeyWithoutUseIsASigningKey(): void
+    {
+        $key = self::key('a');
+        unset($key['use']);
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [$key]]));
+
+        self::assertSame('a', $this->keys()->key('a')?->get('kid'));
+    }
+
+    public function testAKidTwoKeysShareIsRefused(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('twice'), ['x' => 'b3RoZXI'] + self::key('twice')]]),
+        );
+
+        self::assertNull($this->keys()->key('twice'));
+    }
+
+    public function testARedirectFromTheKeysIsAFailure(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->raw('', ['Location' => 'https://evil.example.com/jwks'], StatusCodeInterface::STATUS_FOUND),
+        );
+
+        $error = $this->failure($this->keys());
+
+        self::assertSame('jwks_uri', $error->endpoint);
+        self::assertSame(IssuerProblem::Redirected, $error->problem);
+        self::assertSame(1, $this->http->sent(self::JWKS));
+    }
+
+    public function testASetWithoutKeysIsMalformed(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => ['a' => self::key('a')]]));
+
+        $error = $this->failure($this->keys());
+
+        self::assertSame(IssuerProblem::Malformed, $error->problem);
+        self::assertSame([
+            'endpoint' => 'jwks_uri',
+            'problem' => 'malformed',
+            'status' => null,
+        ], $this->logger->lines[0]['context']);
+    }
+
+    public function testWithNoKeyHeldAFailureIsThrownThenTheIssuerIsLeftAMinute(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->raw('', status: StatusCodeInterface::STATUS_BAD_GATEWAY),
+            $this->http->json(['keys' => [self::key('a')]]),
+        );
+        $keys = $this->keys();
+
+        self::assertSame(IssuerProblem::UnexpectedStatus, $this->failure($keys)->problem);
+        self::assertSame(IssuerProblem::Throttled, $this->failure($keys)->problem);
+        self::assertSame(1, $this->http->sent(self::JWKS));
+
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+        self::assertSame('a', $keys->key('a')?->get('kid'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
+    }
+
+    public function testWhenTheIssuerFailsTheKeysHeldAreStillUsed(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('a')]]),
+            $this->http->failure(),
+        );
+        $keys = $this->keys();
+        $keys->key('a');
+        $this->clock->advance(KeySet::FRESH_SECONDS);
+
+        self::assertSame('a', $keys->key('a')?->get('kid'));
+        self::assertNull($keys->key('unknown'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
+        self::assertCount(1, $this->logger->lines);
+    }
+
+    public function testACacheEntryIsHeldToTheSameRules(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+        $cache = new ArrayCache();
+        $this->keys($cache)->key('a');
+        /** @var mixed $value */
+        foreach ($cache->values as $name => $value) {
+            if (is_array($value) && isset($value['keys'])) {
+                $cache->values[$name] = ['keys' => [['use' => 'enc'] + self::key('a')]] + $value;
+            }
+        }
+
+        self::assertNull($this->keys($cache)->key('a'));
+    }
+
+    /** @return array<string, mixed> */
+    private static function key(string $kid): array
+    {
+        return [
+            'kty' => 'EC',
+            'crv' => 'P-256',
+            'x' => 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU',
+            'y' => 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0',
+            'kid' => $kid,
+            'alg' => 'ES256',
+            'use' => 'sig',
+        ];
+    }
+
+    private function keys(?CacheInterface $cache = null): KeySet
+    {
+        return (new Discovery(
+            Issuer::fromUrl(self::ISSUER),
+            $this->http,
+            new Psr17Factory(),
+            $cache,
+            $this->clock,
+            $this->logger,
+        ))->keys();
+    }
+
+    private function failure(KeySet $keys): IssuerUnavailable
+    {
+        try {
+            $keys->key('a');
+        } catch (IssuerUnavailable $error) {
+            return $error;
+        }
+        self::fail('A key was read.');
+    }
+}

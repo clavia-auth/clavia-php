@@ -27,13 +27,26 @@
         "security": "https://github.com/clavia-auth/clavia-php/security/advisories/new"
     },
     "require": {
-        "php": "~8.4.0 || ~8.5.0"
+        "php": "~8.4.0 || ~8.5.0",
+        "fig/http-message-util": "^1.1",
+        "psr/clock": "^1.0",
+        "psr/http-client": "^1.0",
+        "psr/http-factory": "^1.1",
+        "psr/http-message": "^1.1 || ^2.0",
+        "psr/log": "^2.0 || ^3.0",
+        "psr/simple-cache": "^3.0",
+        "web-token/jwt-library": "^4.0"
     },
     "require-dev": {
+        "nyholm/psr7": "^1.8.2",
         "phpunit/phpunit": "^13.0",
         "psalm/plugin-phpunit": "^0.22.2",
         "squizlabs/php_codesniffer": "^4.0",
         "vimeo/psalm": "^6.13"
+    },
+    "suggest": {
+        "guzzlehttp/guzzle": "A PSR-18 client whose sendRequest() follows no redirect, as the SDK requires",
+        "nyholm/psr7": "A PSR-7 and PSR-17 implementation"
     },
     "autoload": {
         "psr-4": {

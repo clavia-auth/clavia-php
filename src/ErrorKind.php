@@ -1,0 +1,30 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk;
+
+/**
+ * The kinds of {@see ClaviaError}, one per error class: the closed set an application matches on. Each value is
+ * the class's short name, the `_tag` the JavaScript SDKs give the same error.
+ *
+ * Example:
+ *
+ * ```php
+ * $status = match ($error->kind()) {
+ *     ErrorKind::IssuerUnavailable => StatusCodeInterface::STATUS_SERVICE_UNAVAILABLE,
+ * };
+ * ```
+ */
+enum ErrorKind: string
+{
+    /** The issuer could not be reached, or answered with something the SDK cannot use: {@see IssuerUnavailable}. */
+    case IssuerUnavailable = 'IssuerUnavailable';
+}
