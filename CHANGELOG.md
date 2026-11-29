@@ -25,6 +25,15 @@ All notable changes to this package are recorded here. It follows
     - `InMemorySessionStore::forDevelopment()` and `InMemoryAttemptStore::forDevelopment()` serve development;
     - `Testing\SessionStoreContract` and `Testing\AttemptStoreContract` are the PHPUnit tests an application's
       own stores run.
+  - **`Redis\RedisSessionStore` and `Redis\RedisAttemptStore`**, on `ext-redis`, for production:
+    - sessions are indexed by `sid` and `sub`, so `destroyBySid()` and `destroyBySubject()` end them, and every write
+      that touches more than one key is one Lua script;
+    - `exclusively()` takes a lock with `SET NX PX` and a random token, for a 10-second lease, waits up to 15 seconds
+      for another process's, and releases it only if it is still its own;
+    - an attempt is read and removed in one script, so one callback alone gets it.
+
+    They need Redis 7.0 or later, standalone or Sentinel, not a Cluster, and a client with no serializer or prefix of
+    its own.
 
 ## [0.1.0] - 2026-11-29
 
