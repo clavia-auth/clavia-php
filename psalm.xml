@@ -16,6 +16,19 @@
             <directory name="vendor"/>
         </ignoreFiles>
     </projectFiles>
+    <issueHandlers>
+        <!--
+            web-token/jwt-library 4.3 deprecates the EdDSA algorithm class for RFC 9864's Ed25519. DPoP proofs and
+            tokens still name their algorithm "EdDSA", as Clavia accepts it, so the SDK keeps the class until the
+            library's 5.0 removes it, or until accepting "Ed25519" is designed (in clavia's docs/design/sdks.md).
+            This one class only: any other deprecated API still fails the check.
+        -->
+        <DeprecatedClass>
+            <errorLevel type="suppress">
+                <referencedClass name="Jose\Component\Signature\Algorithm\EdDSA"/>
+            </errorLevel>
+        </DeprecatedClass>
+    </issueHandlers>
     <plugins>
         <pluginClass class="Psalm\PhpUnitPlugin\Plugin"/>
     </plugins>

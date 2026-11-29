@@ -68,6 +68,8 @@ All notable changes to this package are recorded here. It follows
 
 ### Changed
 
+- **`web-token/jwt-library` 4.3 or later** is required (it was 4.1.11): 4.3 deprecates the APIs this package's
+  tests used, and their replacements exist from 4.3 only. Nothing changes for an application.
 - **A route's `acr` and `max_age` no longer apply to a client acting as itself.** That is a token whose `sub` is its
   `client_id` (RFC 9068 §2.2), now `Api\AccessToken::$machine`. Such a token has no person to step up, so it was
   refused with a challenge it could never meet. Clavia's own Management API already lets it through

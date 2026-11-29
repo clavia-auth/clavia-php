@@ -194,7 +194,7 @@ final class VerifierTest extends TestCase
         yield 'a header naming a shared secret over the issuer\'s kid' => [
             static fn (Tokens $t, int $now): string => $t->sign(
                 Tokens::claims($now),
-                JWKFactory::createOctKey(256, ['kid' => 'ec']),
+                (new JWKFactory())->oct(256, ['kid' => 'ec']),
                 'HS256',
             ),
         ];

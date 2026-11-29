@@ -65,15 +65,15 @@ final class Tokens
     public static function keys(): self
     {
         return self::$instance ??= new self(
-            JWKFactory::createECKey('P-256', ['kid' => 'ec', 'alg' => 'ES256', 'use' => 'sig']),
-            JWKFactory::createRSAKey(2048, ['kid' => 'rsa', 'alg' => 'RS256', 'use' => 'sig']),
-            JWKFactory::createECKey('P-256', ['kid' => 'foreign', 'alg' => 'ES256', 'use' => 'sig']),
-            JWKFactory::createECKey('P-256'),
-            JWKFactory::createOKPKey('Ed25519'),
-            JWKFactory::createRSAKey(2048),
-            JWKFactory::createRSAKey(1024),
-            JWKFactory::createOctKey(256),
-            JWKFactory::createECKey('P-384'),
+            (new JWKFactory())->ec('P-256', ['kid' => 'ec', 'alg' => 'ES256', 'use' => 'sig']),
+            (new JWKFactory())->rsa(2048, ['kid' => 'rsa', 'alg' => 'RS256', 'use' => 'sig']),
+            (new JWKFactory())->ec('P-256', ['kid' => 'foreign', 'alg' => 'ES256', 'use' => 'sig']),
+            (new JWKFactory())->ec('P-256'),
+            (new JWKFactory())->okp('Ed25519'),
+            (new JWKFactory())->rsa(2048),
+            (new JWKFactory())->rsa(1024),
+            (new JWKFactory())->oct(256),
+            (new JWKFactory())->ec('P-384'),
         );
     }
 
@@ -131,7 +131,6 @@ final class Tokens
             default => new ES256(),
         };
         $jws = (new JWSBuilder(new AlgorithmManager([$algorithm])))
-            ->create()
             ->withPayload(json_encode($claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES))
             ->addSignature($key, array_filter(
                 $header + ['alg' => $alg, 'typ' => 'at+jwt', 'kid' => $key->get('kid')],
@@ -180,7 +179,6 @@ final class Tokens
             'ath' => rtrim(strtr(base64_encode(hash('sha256', $accessToken, true)), '+/', '-_'), '='),
         ];
         $jws = (new JWSBuilder(new AlgorithmManager([$algorithm])))
-            ->create()
             ->withPayload(json_encode(
                 array_filter($claims, static fn (mixed $value): bool => $value !== null),
                 JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES,

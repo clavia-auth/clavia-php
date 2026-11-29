@@ -433,7 +433,6 @@ final class FakeProvider implements ClientInterface
             default => new ES256(),
         };
         $jws = (new JWSBuilder(new AlgorithmManager([$algorithm])))
-            ->create()
             ->withPayload($payload)
             ->addSignature($key, $header)
             ->build();
