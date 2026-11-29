@@ -20,6 +20,7 @@ use function dirname;
 use function file_get_contents;
 use function is_dir;
 use function is_string;
+use function str_contains;
 use function str_starts_with;
 use function strlen;
 use function substr;
@@ -38,14 +39,15 @@ final class LicenseHeaderTest extends TestCase
         $expected = "<?php\n\n" . $header . "\ndeclare(strict_types=1);\n";
 
         $missing = [];
-        foreach (['src', 'test', 'examples', 'generator'] as $directory) {
+        foreach (['src', 'test', 'examples', 'generator', 'conformance'] as $directory) {
             if (!is_dir($root . '/' . $directory)) {
                 continue;
             }
             $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . '/' . $directory));
             /** @var SplFileInfo $file */
             foreach ($files as $file) {
-                if ($file->getExtension() !== 'php') {
+                // conformance/.work holds the suite conformance/run.sh builds: not this repository's code.
+                if ($file->getExtension() !== 'php' || str_contains($file->getPathname(), '/conformance/.work/')) {
                     continue;
                 }
                 $contents = file_get_contents($file->getPathname());

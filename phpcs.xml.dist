@@ -20,4 +20,8 @@
     <file>test</file>
     <file>examples</file>
     <file>generator</file>
+    <file>conformance</file>
+
+    <!-- The suite conformance/run.sh clones and builds there is not this repository's code. -->
+    <exclude-pattern>conformance/.work/*</exclude-pattern>
 </ruleset>

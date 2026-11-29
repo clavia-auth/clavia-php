@@ -64,6 +64,7 @@
     "autoload-dev": {
         "psr-4": {
             "Clavia\\Sdk\\Test\\": "test/",
+            "Clavia\\Sdk\\Conformance\\": "conformance/",
             "Clavia\\Sdk\\Generator\\": "generator/"
         }
     },
