@@ -43,7 +43,8 @@ All notable changes to this package are recorded here. It follows
   - **`Authentication::signOut()`** (#21), `POST {base}/sign-out`, as §5.3 says:
     - a request whose `Origin` is not exactly `appUrl` (scheme, host and port), or that has none, is refused with
       `403` and changes nothing; any other method than `POST` is a `405`: an image tag on another site cannot sign
-      anyone out;
+      anyone out. Since a browser leaves its scheme's default port out of `Origin`, `Settings` refuses an `appUrl`
+      that writes it (`:443` for https, `:80` for http), rather than let every sign-out fail (#42);
     - the session is destroyed first, then its refresh token revoked (RFC 7009, `token_type_hint=refresh_token`,
       with the client's authentication) when discovery names a revocation endpoint. Best effort: a failure is logged
       by endpoint, problem and status, and the sign-out goes on;
