@@ -77,6 +77,17 @@ final class Verifier
 
     private const string INTROSPECTION = 'introspection_endpoint';
 
+    /**
+     * The `token_type` an introspection answer may give an access token: its scheme (RFC 6750, RFC 9449), or its
+     * type's name (RFC 8693 §3). Anything else (a refresh token, an ID token) is not one, whatever else it says.
+     */
+    private const array ACCESS_TOKEN_TYPES = [
+        'bearer',
+        'dpop',
+        'access_token',
+        'urn:ietf:params:oauth:token-type:access_token',
+    ];
+
     /** What may be quoted in a challenge (RFC 9110 §5.6.4): printable ASCII but a space, a quote or a backslash. */
     private const string QUOTABLE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/';
 
@@ -234,7 +245,10 @@ final class Verifier
     {
         $http = $this->discovery->http();
         $now = $http->now();
-        $cacheKey = 'introspection.' . hash('sha256', $token);
+        // The cache may be shared by every API on this issuer: an answer is kept for this audience and this client
+        // only, and is checked again when it is read, as it was when it came.
+        $cacheKey = 'introspection.'
+            . hash('sha256', $this->audience . "\0" . $introspection->clientId . "\0" . $token);
         if ($introspection->cacheFor > 0) {
             /** @var mixed $kept */
             $kept = $http->cached($cacheKey);
@@ -243,7 +257,7 @@ final class Verifier
                 $claims = $kept['claims'] ?? null;
                 if (is_array($claims)) {
                     /** @var array<string, mixed> $claims */
-                    return AccessToken::fromClaims($claims, CheckedBy::Introspection);
+                    return $this->holds($claims) ? AccessToken::fromClaims($claims, CheckedBy::Introspection) : null;
                 }
             }
         }
@@ -263,15 +277,11 @@ final class Verifier
         }
         [$answer] = $http->postForm(self::INTROSPECTION, $endpoint, $form, $headers);
 
-        $exp = $answer['exp'] ?? null;
-        if (
-            ($answer['active'] ?? null) !== true
-            || (isset($answer['iss']) && $answer['iss'] !== $this->discovery->issuer()->url)
-            || !$this->forThisApi($answer['aud'] ?? null)
-            || ($exp !== null && (!is_int($exp) || !$this->current($exp, $answer['nbf'] ?? null)))
-        ) {
+        if (!$this->holds($answer)) {
             return null;
         }
+        /** @var int|null $exp an integer when present: holds() said so */
+        $exp = $answer['exp'] ?? null;
         if ($introspection->cacheFor > 0) {
             $until = is_int($exp) ? min($now + $introspection->cacheFor, $exp) : $now + $introspection->cacheFor;
             if ($until > $now) {
@@ -280,6 +290,27 @@ final class Verifier
         }
 
         return AccessToken::fromClaims($answer, CheckedBy::Introspection);
+    }
+
+    /**
+     * Whether an introspection answer (RFC 7662 §2.2) is an active access token of this issuer for this API: `active`,
+     * `iss` exact when given, `aud` naming this API, `exp` and `nbf` current when given, and a `token_type`, when
+     * given, of an access token. `sub`, `client_id` and `exp` are optional there, so they are not required here.
+     *
+     * @param array<string, mixed> $answer
+     */
+    private function holds(array $answer): bool
+    {
+        /** @var mixed $exp */
+        $exp = $answer['exp'] ?? null;
+        /** @var mixed $type */
+        $type = $answer['token_type'] ?? null;
+
+        return ($answer['active'] ?? null) === true
+            && (!isset($answer['iss']) || $answer['iss'] === $this->discovery->issuer()->url)
+            && $this->forThisApi($answer['aud'] ?? null)
+            && ($exp === null || (is_int($exp) && $this->current($exp, $answer['nbf'] ?? null)))
+            && ($type === null || (is_string($type) && in_array(strtolower($type), self::ACCESS_TOKEN_TYPES, true)));
     }
 
     /** Whether `aud`, a string or a list of them, names this API (RFC 7519 §4.1.3). */
