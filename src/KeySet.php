@@ -1,0 +1,216 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk;
+
+use Clavia\Sdk\Internal\IssuerHttp;
+use Jose\Component\Core\JWK;
+
+use function array_is_list;
+use function array_key_exists;
+use function count;
+use function is_array;
+use function is_int;
+use function is_string;
+
+/**
+ * The issuer's keys (its JWK set, RFC 7517 §5), fetched from the discovery document's `jwks_uri`, and kept in the
+ * same cache as the document: every process shares one fetch.
+ *
+ * A key is picked by its `kid`, and only a public signing key is ever picked: a key whose `use` is not `sig`,
+ * a symmetric key (`oct`), and a key with a private member are dropped when the set is read; a `kid` two keys
+ * share picks neither. The set is fetched again after {@see KeySet::FRESH_SECONDS}, and on an unknown `kid` at
+ * most once every {@see KeySet::REFETCH_SECONDS}, so that a key Clavia has just rotated in is found without
+ * letting tokens naming made-up `kid`s send a request each to the issuer. A `kid` still missing after that is
+ * refused: {@see KeySet::key()} returns null.
+ *
+ * When the issuer cannot be reached, the keys already held are used, and the issuer is not asked again for a
+ * minute; with no key held at all, {@see IssuerUnavailable} is thrown.
+ *
+ * Which algorithm a key may verify is the key's to say, never a token header's: the checks that verify a
+ * signature hold to that.
+ *
+ * Example:
+ *
+ * ```php
+ * $key = $discovery->keys()->key($kid);
+ * if ($key === null) {
+ *     // refuse the token: the issuer has no such key
+ * }
+ * ```
+ */
+final class KeySet
+{
+    /** How long a fetched set is used before it is fetched again. */
+    public const int FRESH_SECONDS = 300;
+
+    /** The least time between two calls to the issuer for its keys, whatever `kid` is asked for. */
+    public const int REFETCH_SECONDS = 60;
+
+    /** The longest a set is kept in the cache, to be used while the issuer cannot be reached. */
+    private const int KEPT_SECONDS = 86_400;
+
+    private const string CACHE = 'jwks';
+
+    private const string ENDPOINT = 'jwks_uri';
+
+    /** The members that hold a private or secret part of a key (RFC 7518 §6). */
+    private const array PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
+
+    /**
+     * Made by {@see Discovery::keys()}.
+     *
+     * @internal
+     * @psalm-internal Clavia\Sdk
+     */
+    public function __construct(private readonly Discovery $discovery, private readonly IssuerHttp $http)
+    {
+    }
+
+    /**
+     * The issuer's public signing key named $kid, or null when the issuer has none (after fetching the set again,
+     * at most once a minute).
+     *
+     * @throws IssuerUnavailable when no key is held and the issuer cannot give any
+     */
+    public function key(string $kid): ?JWK
+    {
+        $now = $this->http->now();
+        $held = $this->held();
+        $fetched = false;
+
+        if ($held === null || $held['keys'] === null || $now - $held['fetchedAt'] >= self::FRESH_SECONDS) {
+            if ($held !== null && $now - $held['attemptedAt'] < self::REFETCH_SECONDS) {
+                if ($held['keys'] === null) {
+                    throw new IssuerUnavailable(self::ENDPOINT, IssuerProblem::Throttled);
+                }
+            } else {
+                $held = $this->fetch($held, $now);
+                $fetched = true;
+            }
+        }
+        /** @var array{keys: list<array<string, mixed>>, fetchedAt: int, attemptedAt: int} $held */
+        $key = self::find($held['keys'], $kid);
+        if ($key === null && !$fetched && $now - $held['attemptedAt'] >= self::REFETCH_SECONDS) {
+            $held = $this->fetch($held, $now);
+            /** @var array{keys: list<array<string, mixed>>, fetchedAt: int, attemptedAt: int} $held */
+            $key = self::find($held['keys'], $kid);
+        }
+
+        return $key === null ? null : new JWK($key);
+    }
+
+    /**
+     * Fetches the set, or, when that fails, keeps what was held and remembers the attempt.
+     *
+     * @param array{keys: list<array<string, mixed>>|null, fetchedAt: int, attemptedAt: int}|null $held
+     * @return array{keys: list<array<string, mixed>>|null, fetchedAt: int, attemptedAt: int}
+     * @throws IssuerUnavailable when it fails and no key was held
+     */
+    private function fetch(?array $held, int $now): array
+    {
+        try {
+            [$json] = $this->http->getJson(self::ENDPOINT, $this->discovery->document()->jwksUri);
+            $keys = self::publicSigningKeys($json);
+            if ($keys === null) {
+                throw $this->http->failed(new IssuerUnavailable(self::ENDPOINT, IssuerProblem::Malformed));
+            }
+            $held = ['keys' => $keys, 'fetchedAt' => $now, 'attemptedAt' => $now];
+            $this->http->cache(self::CACHE, $held, self::KEPT_SECONDS);
+
+            return $held;
+        } catch (IssuerUnavailable $error) {
+            $held = ['keys' => $held['keys'] ?? null, 'fetchedAt' => $held['fetchedAt'] ?? 0, 'attemptedAt' => $now];
+            $this->http->cache(self::CACHE, $held, self::KEPT_SECONDS);
+            if ($held['keys'] === null) {
+                throw $error;
+            }
+
+            return $held;
+        }
+    }
+
+    /** @return array{keys: list<array<string, mixed>>|null, fetchedAt: int, attemptedAt: int}|null */
+    private function held(): ?array
+    {
+        /** @var mixed $held */
+        $held = $this->http->cached(self::CACHE);
+        if (!is_array($held) || !array_key_exists('keys', $held)) {
+            return null;
+        }
+        $fetchedAt = $held['fetchedAt'] ?? null;
+        $attemptedAt = $held['attemptedAt'] ?? null;
+        if (!is_int($fetchedAt) || !is_int($attemptedAt)) {
+            return null;
+        }
+        if ($held['keys'] === null) {
+            return ['keys' => null, 'fetchedAt' => $fetchedAt, 'attemptedAt' => $attemptedAt];
+        }
+        // Read again as from the issuer: what a shared cache holds is held to the same rules.
+        $keys = self::publicSigningKeys($held);
+
+        return $keys === null ? null : ['keys' => $keys, 'fetchedAt' => $fetchedAt, 'attemptedAt' => $attemptedAt];
+    }
+
+    /**
+     * The set's public signing keys that carry a `kid`, or null when $set is not a JWK set.
+     *
+     * @param array<array-key, mixed> $set
+     * @return list<array<string, mixed>>|null
+     */
+    private static function publicSigningKeys(array $set): ?array
+    {
+        $keys = $set['keys'] ?? null;
+        if (!is_array($keys) || !array_is_list($keys)) {
+            return null;
+        }
+        $kept = [];
+        foreach ($keys as $key) {
+            if (
+                !is_array($key)
+                || !is_string($key['kty'] ?? null)
+                || $key['kty'] === 'oct'
+                || !is_string($key['kid'] ?? null)
+                || $key['kid'] === ''
+                || (array_key_exists('use', $key) && $key['use'] !== 'sig')
+            ) {
+                continue;
+            }
+            foreach (self::PRIVATE_MEMBERS as $member) {
+                if (array_key_exists($member, $key)) {
+                    continue 2;
+                }
+            }
+            /** @var array<string, mixed> $key */
+            $kept[] = $key;
+        }
+
+        return $kept;
+    }
+
+    /**
+     * The key named $kid, or null when none is, or more than one.
+     *
+     * @param list<array<string, mixed>> $keys
+     * @return array<string, mixed>|null
+     */
+    private static function find(array $keys, string $kid): ?array
+    {
+        $found = [];
+        foreach ($keys as $key) {
+            if ($key['kid'] === $kid) {
+                $found[] = $key;
+            }
+        }
+
+        return count($found) === 1 ? $found[0] : null;
+    }
+}
