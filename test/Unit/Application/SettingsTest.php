@@ -69,6 +69,8 @@ final class SettingsTest extends TestCase
         self::assertSame(86_400, $settings->idleLifetime);
         self::assertSame('/auth', $settings->base);
         self::assertSame('https://app.example.test/auth/callback', $settings->redirectUri());
+        self::assertSame('/', $settings->signedOutPath);
+        self::assertSame('https://app.example.test/', $settings->signedOutUrl());
         self::assertSame(ClientAuthentication::ClientSecretBasic, $settings->clientAuthentication);
         self::assertTrue($settings->secureCookies());
     }
@@ -191,6 +193,21 @@ final class SettingsTest extends TestCase
         self::assertSame('/a/b', self::settings()->withBase('/a/b')->base);
         foreach (['', '/', '//evil.example', '/\\evil', 'auth', '/auth?x', '/auth#x', "/au\nth", '/a b'] as $base) {
             self::assertTrue(self::refused(static fn (): Settings => self::settings()->withBase($base)), $base);
+        }
+    }
+
+    public function testTheSignedOutPathIsALocalPath(): void
+    {
+        $settings = self::settings()->withSignedOutPath('/goodbye?see=you');
+
+        self::assertSame('/goodbye?see=you', $settings->signedOutPath);
+        self::assertSame('https://app.example.test/goodbye?see=you', $settings->signedOutUrl());
+        self::assertSame('/goodbye?see=you', $settings->withScopes(['read'])->signedOutPath);
+        foreach (['', 'bye', 'https://evil.example/bye', '//evil.example', '/\\evil.example', "/by\ne"] as $path) {
+            self::assertTrue(
+                self::refused(static fn (): Settings => self::settings()->withSignedOutPath($path)),
+                $path,
+            );
         }
     }
 
