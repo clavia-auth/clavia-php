@@ -36,7 +36,7 @@ final readonly class Requirements
      * RFC 6749 §3.3's `scope-token`, which `acr` values are held to as well: they are written, quoted, into the
      * challenge.
      */
-    private const string TOKEN = '/^[\x21\x23-\x5B\x5D-\x7E]+$/';
+    private const string TOKEN = '/^[\x21\x23-\x5B\x5D-\x7E]+$/D';
 
     /**
      * @param list<string> $scopes

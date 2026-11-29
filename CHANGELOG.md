@@ -74,6 +74,14 @@ All notable changes to this package are recorded here. It follows
   (clavia-auth/clavia#268). Its audience and scopes are still checked, and a token with no `sub` is still held to
   `Requirements::withAcr()` and `withMaxAge()`. An API that wants a person on a route checks `$token->sub !== null`.
 
+### Fixed
+
+- **A trailing newline no longer passes a "these characters, nothing else" check.** In PCRE, `$` also matches before a
+  final newline, so `"read:reports\n"` passed the scope, `acr` and quotable checks of `Api\Requirements`,
+  `Api\Verifier` and `Api\ProtectedResourceMetadata`, as did a token in an `Authorization` header and base64url. Every
+  anchored pattern now ends at the true end of the string (`D`), and a test keeps it so. Values written into a
+  challenge header were the concern; PSR-7 implementations refuse a newline in a header anyway.
+
 ## [0.1.0] - 2026-11-29
 
 Tested against Clavia 0.6.1, the oldest release it supports, and Clavia's `edge`. The first release: access token

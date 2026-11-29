@@ -84,7 +84,7 @@ final class Verifier
     public const int MOST_LEEWAY = 120;
 
     /** A scheme, then RFC 6750 §2.1's `b64token`. */
-    private const string CREDENTIALS = '/^(Bearer|DPoP) +([A-Za-z0-9\-._~+\/]+=*) *$/i';
+    private const string CREDENTIALS = '/^(Bearer|DPoP) +([A-Za-z0-9\-._~+\/]+=*) *$/iD';
 
     private const string INTROSPECTION = 'introspection_endpoint';
 
@@ -100,7 +100,7 @@ final class Verifier
     ];
 
     /** What may be quoted in a challenge (RFC 9110 §5.6.4): printable ASCII but a space, a quote or a backslash. */
-    private const string QUOTABLE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/';
+    private const string QUOTABLE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/D';
 
     private readonly string $resource;
 

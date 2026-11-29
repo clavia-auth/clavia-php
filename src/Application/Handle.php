@@ -51,7 +51,7 @@ final readonly class Handle
      */
     public static function fromCookie(#[SensitiveParameter] ?string $value): ?self
     {
-        if ($value === null || preg_match('/^[A-Za-z0-9_-]{43}$/', $value) !== 1) {
+        if ($value === null || preg_match('/^[A-Za-z0-9_-]{43}$/D', $value) !== 1) {
             return null;
         }
         $bytes = Base64Url::decode($value);
