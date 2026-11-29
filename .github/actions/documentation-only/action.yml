@@ -32,7 +32,8 @@ runs:
         code=true
         # Comparing two commits needs their trees only: the base is fetched alone, the checkout stays shallow.
         if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]] && git fetch -q --depth=1 origin "$BASE" 2>/dev/null; then
-          files=$(git diff --name-only "$BASE" HEAD)
+          # Both sides of a rename: otherwise a code file renamed to a .md file would look like documentation.
+          files=$(git diff --no-renames --name-only "$BASE" HEAD)
           if [[ -n "$files" ]]; then
             code=false
             while IFS= read -r file; do
