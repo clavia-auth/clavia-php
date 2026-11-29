@@ -16,6 +16,9 @@ use Clavia\Sdk\Discovery;
 use Clavia\Sdk\DiscoveryDocument;
 use Clavia\Sdk\ErrorKind;
 use Clavia\Sdk\Internal\Base64Url;
+use Clavia\Sdk\Internal\Challenges;
+use Clavia\Sdk\Internal\DpopCall;
+use Clavia\Sdk\Internal\DpopNonces;
 use Clavia\Sdk\Internal\IssuerHttp;
 use Clavia\Sdk\Internal\Jws;
 use Clavia\Sdk\Internal\Sealing;
@@ -26,6 +29,8 @@ use Closure;
 use Fig\Http\Message\StatusCodeInterface;
 use InvalidArgumentException;
 use LogicException;
+use Psr\Http\Client\ClientExceptionInterface;
+use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -83,6 +88,9 @@ use const PHP_QUERY_RFC3986;
  *   from the session read again, and only if it is still due: however many requests ask at once, in however many
  *   processes, the refresh token is presented once (§7), and those that waited take the new tokens. The handle,
  *   and so the cookie, never changes.
+ * - {@see Authentication::send()} calls an API with it, as `@clavia-auth/core`'s `clavia.fetch()` does: the token
+ *   attached as `Bearer`, or with `dpop` on as `DPoP` with a proof by the session's key (RFC 9449 §7); a step-up the
+ *   API asks for raised as {@see StepUpRequired}.
  * - {@see RequireSession} is the PSR-15 middleware for the pages that need a person.
  *
  * And to sign out (§5.3), {@see Authentication::signOut()} serves `POST {base}/sign-out`, from a form of the
@@ -133,6 +141,7 @@ use const PHP_QUERY_RFC3986;
  *
  * $session = $authentication->session($request);       // a CurrentSession, or null: send the person to sign in
  * $token = $authentication->accessToken($request);     // a string, or null; SignInRefused when the issuer fails
+ * $answer = $authentication->send($request, $factory->createRequest('GET', 'https://reports.example.com/api'));
  * ```
  *
  * ```html
@@ -171,6 +180,9 @@ final class Authentication
 
     private readonly IssuerHttp $http;
 
+    /** The DPoP nonces the issuer and the APIs asked for, by origin (RFC 9449 §8, §9). */
+    private readonly DpopNonces $nonces;
+
     /** @var (Closure(Person, array<string, mixed>): mixed)|null */
     private readonly ?Closure $onSignedIn;
 
@@ -198,6 +210,7 @@ final class Authentication
             throw new InvalidArgumentException('The discovery is for another issuer than the settings name.');
         }
         $this->http = $discovery->http();
+        $this->nonces = new DpopNonces();
         $this->onSignedIn = $onSignedIn === null ? null : Closure::fromCallable($onSignedIn);
         $this->signInFailed = $signInFailed === null ? null : Closure::fromCallable($signInFailed);
     }
@@ -240,6 +253,8 @@ final class Authentication
                 $returnTo,
                 $this->advertised($query['acr_values'][0] ?? null),
                 $maxAge === null ? null : (int) $maxAge,
+                // With DPoP, the session's key is made now: the pushed request and the code are bound to it.
+                $this->settings->dpop ? DpopKey::generate() : null,
             );
             $location = $this->authorizationUrl($attempt);
             $this->attempts->put(
@@ -333,24 +348,92 @@ final class Authentication
      */
     public function accessToken(ServerRequestInterface $request): ?string
     {
+        return $this->tokens($request)?->accessToken;
+    }
+
+    /**
+     * \$call sent to an API with the access token of the session on \$request, through the SDK's PSR-18 client: the
+     * PSR-18 counterpart of `@clavia-auth/core`'s `clavia.fetch()`. The token is the one
+     * {@see Authentication::accessToken()} hands out, refreshed first when due, under the session's lock.
+     *
+     * It goes as `Authorization: Bearer …`; or, for a session whose token is bound to its DPoP key (`dpop` on), as
+     * `Authorization: DPoP …` with a `DPoP` proof by that key naming \$call's method and URL (without its query and
+     * fragment), the token's hash (`ath`), a fresh `jti` and `iat` now (RFC 9449 §7.1). A bound token is never sent
+     * as `Bearer`. When the API asks for a nonce (`401`, `DPoP error="use_dpop_nonce"`, and a `DPoP-Nonce`), the call
+     * is sent once more with it in a new proof, never a third time (§9); the nonce is kept for that origin's next
+     * calls.
+     *
+     * The API's answer comes back as it is, a refusal included, but for a step-up: a `401` asking for a stronger
+     * sign-in (`insufficient_user_authentication`, RFC 9470 §3) is thrown as {@see StepUpRequired}. Null when there is
+     * no session, as `clavia.fetch()` resolves `null`: nothing is sent, and the person signs in.
+     *
+     * Example:
+     *
+     * ```php
+     * try {
+     *     $answer = $authentication->send($request, $factory->createRequest('GET', 'https://reports.example.com/api'));
+     *     if ($answer === null) {
+     *         return $factory->createResponse(StatusCodeInterface::STATUS_SEE_OTHER)
+     *             ->withHeader('Location', '/auth/sign-in?return_to=/reports');
+     *     }
+     * } catch (StepUpRequired $stepUp) {
+     *     return $factory->createResponse(StatusCodeInterface::STATUS_SEE_OTHER)
+     *         ->withHeader('Location', $stepUp->signInPath('/reports'));
+     * }
+     * ```
+     *
+     * @throws StepUpRequired when the API asks for a stronger sign-in
+     * @throws SignInRefused `provider_error` or `unreachable` when a refresh fails, as accessToken() throws it
+     * @throws ClientExceptionInterface when the API cannot be reached
+     * @throws RuntimeException when the session store cannot answer
+     */
+    public function send(ServerRequestInterface $request, RequestInterface $call): ?ResponseInterface
+    {
+        $tokens = $this->tokens($request);
+        if ($tokens === null) {
+            return null;
+        }
+        $key = $tokens->dpopKey;
+        if ($key === null) {
+            $answer = $this->http->sendToApi($call->withHeader('Authorization', 'Bearer ' . $tokens->accessToken));
+        } else {
+            $answer = $this->sendWithProof($call, $key, $tokens->accessToken);
+        }
+        $stepUp = StepUpRequired::fromResponse($answer);
+        if ($stepUp !== null) {
+            throw $stepUp;
+        }
+
+        return $answer;
+    }
+
+    /**
+     * The session's token, refreshed first when it is due, under the session's lock (§2, _Refresh_); null as
+     * {@see Authentication::accessToken()} says.
+     *
+     * @throws SignInRefused
+     * @throws RuntimeException
+     */
+    private function tokens(ServerRequestInterface $request): ?TokenSet
+    {
         $found = $this->find($request);
         if ($found === null) {
             return null;
         }
         [$key, $session] = $found;
         if (!$this->due($session)) {
-            return $session->tokens->accessToken;
+            return $session->tokens;
         }
 
         // Under the session's lock, across processes: read again, and refresh only if it is still due, so the
         // requests that waited take the new tokens instead of presenting the spent refresh token (§2, Refresh).
-        return $this->sessions->exclusively($key, function () use ($key): ?string {
+        return $this->sessions->exclusively($key, function () use ($key): ?TokenSet {
             $current = $this->open($key);
             if ($current === null) {
                 return null;
             }
             if (!$this->due($current)) {
-                return $current->tokens->accessToken;
+                return $current->tokens;
             }
             if ($current->tokens->refreshToken === null) {
                 $this->sessions->destroy($key);
@@ -379,8 +462,48 @@ final class Authentication
             }
             $this->save($key, $current->withTokens($tokens)->seenAt($this->http->now()));
 
-            return $tokens->accessToken;
+            return $tokens;
         });
+    }
+
+    /**
+     * \$call with `Authorization: DPoP` and a proof by \$key naming \$accessToken, sent once more with the API's nonce
+     * when it asks for one (RFC 9449 §9). The proof's `htu` is \$call's own URL: never one built from a header.
+     *
+     * @throws ClientExceptionInterface
+     */
+    private function sendWithProof(
+        RequestInterface $call,
+        DpopKey $key,
+        #[SensitiveParameter] string $accessToken,
+    ): ResponseInterface {
+        $uri = $call->getUri();
+        $url = (string) $uri->withUserInfo('')->withQuery('')->withFragment('');
+        $body = $call->getBody();
+        if (!$body->isSeekable()) {
+            // Read once: a retry sends it again.
+            $call = $call->withBody($this->streams->createStream($body->getContents()));
+        }
+        $call = $call->withHeader('Authorization', 'DPoP ' . $accessToken);
+        $answer = $this->http->sendToApi($call->withHeader('DPoP', $this->proof($call, $url, $key, $accessToken)));
+        if ($this->nonces->remember($url, $answer) && Challenges::asksForDpopNonce($answer)) {
+            $call->getBody()->rewind();
+            $answer = $this->http->sendToApi(
+                $call->withHeader('DPoP', $this->proof($call, $url, $key, $accessToken)),
+            );
+            $this->nonces->remember($url, $answer);
+        }
+
+        return $answer;
+    }
+
+    private function proof(
+        RequestInterface $call,
+        string $url,
+        DpopKey $key,
+        #[SensitiveParameter] string $accessToken,
+    ): string {
+        return $key->proof($call->getMethod(), $url, $this->http->now(), $accessToken, $this->nonces->for($url));
     }
 
     /**
@@ -604,10 +727,17 @@ final class Authentication
             'grant_type' => 'refresh_token',
             'refresh_token' => $refreshToken,
         ], false);
+        // With DPoP, a proof by the session's key: the new access token is bound to it (RFC 9449 §5).
+        $key = $session->tokens->dpopKey;
         try {
-            [$answer] = $this->call(
-                fn (): array => $this->http->postForm(self::TOKEN, $tokenEndpoint, $form, $headers),
-            );
+            [$answer] = $this->call(fn (): array => $this->http->postForm(
+                self::TOKEN,
+                $tokenEndpoint,
+                $form,
+                $headers,
+                StatusCodeInterface::STATUS_OK,
+                $this->dpop($key),
+            ));
         } catch (SignInRefused $refused) {
             if ($refused->errorCode === 'invalid_grant') {
                 return null;
@@ -630,7 +760,7 @@ final class Authentication
             !is_string($accessToken)
             || $accessToken === ''
             || !is_string($tokenType)
-            || strtolower($tokenType) !== 'bearer'
+            || strtolower($tokenType) !== self::tokenType($key)
             || !is_int($expiresIn)
             || $expiresIn < 0
             || ($refresh !== null && $rotated === null)
@@ -650,6 +780,8 @@ final class Authentication
             $rotated ?? $refreshToken,
             $idToken ?? $session->tokens->idToken,
             $scope === null ? $session->tokens->scopes : self::scopes($scope),
+            // The same key for the session's whole life: every process that opens it proves with it.
+            $key,
         );
     }
 
@@ -708,9 +840,15 @@ final class Authentication
 
         $pushed = $document->endpoint(self::PUSHED);
         if ($pushed === null) {
+            // Without a pushed request, the code is bound to the key by its thumbprint (RFC 9449 §10).
+            if ($attempt->dpopKey !== null) {
+                $parameters['dpop_jkt'] = $attempt->dpopKey->thumbprint();
+            }
+
             return self::withQuery($endpoint, $parameters);
         }
-        // RFC 9126: the parameters never reach the address bar.
+        // RFC 9126: the parameters never reach the address bar. With DPoP, the pushed request carries a proof, which
+        // binds the code to the session's key (RFC 9449 §10.1).
         [$form, $headers] = $this->authenticated($parameters);
         [$answer] = $this->call(
             fn (): array => $this->http->postForm(
@@ -719,6 +857,7 @@ final class Authentication
                 $form,
                 $headers,
                 StatusCodeInterface::STATUS_CREATED,
+                $this->dpop($attempt->dpopKey),
             ),
         );
         $requestUri = $answer['request_uri'] ?? null;
@@ -777,7 +916,15 @@ final class Authentication
             'redirect_uri' => $this->settings->redirectUri(),
             'code_verifier' => $attempt->codeVerifier,
         ], false);
-        [$answer] = $this->call(fn (): array => $this->http->postForm(self::TOKEN, $tokenEndpoint, $form, $headers));
+        $key = $attempt->dpopKey;
+        [$answer] = $this->call(fn (): array => $this->http->postForm(
+            self::TOKEN,
+            $tokenEndpoint,
+            $form,
+            $headers,
+            StatusCodeInterface::STATUS_OK,
+            $this->dpop($key),
+        ));
 
         $accessToken = $answer['access_token'] ?? null;
         $tokenType = $answer['token_type'] ?? null;
@@ -792,7 +939,7 @@ final class Authentication
             !is_string($accessToken)
             || $accessToken === ''
             || !is_string($tokenType)
-            || strtolower($tokenType) !== 'bearer'
+            || strtolower($tokenType) !== self::tokenType($key)
             || !is_int($expiresIn)
             || $expiresIn < 0
             || ($refresh !== null && $refreshToken === null)
@@ -814,10 +961,12 @@ final class Authentication
         }
 
         $userinfoEndpoint = $document->endpoint(self::USERINFO) ?? throw self::providerError();
+        // A bound token goes as DPoP, with a proof naming it; never as Bearer (RFC 9449 §7.1).
         [$userinfo] = $this->call(fn (): array => $this->http->getJson(
             self::USERINFO,
             $userinfoEndpoint,
-            ['Authorization' => 'Bearer ' . $accessToken],
+            ['Authorization' => ($key === null ? 'Bearer ' : 'DPoP ') . $accessToken],
+            $this->dpop($key, $accessToken),
         ));
         if (($userinfo['sub'] ?? null) !== $claims['sub']) {
             throw self::providerError();
@@ -830,6 +979,8 @@ final class Authentication
                 $refreshToken,
                 $idToken,
                 self::scopes($scope ?? implode(' ', $this->settings->scopes)),
+                // Sealed with the session: every process that opens it makes its proofs with the same key.
+                $key,
             ),
             $claims,
             Person::fromClaims($userinfo),
@@ -1248,6 +1399,22 @@ final class Authentication
     private static function random(): string
     {
         return Base64Url::encode(random_bytes(32));
+    }
+
+    /** What a call to the issuer needs to carry a proof by \$key, or null without DPoP. */
+    private function dpop(?DpopKey $key, #[SensitiveParameter] ?string $accessToken = null): ?DpopCall
+    {
+        return $key === null ? null : new DpopCall($key, $this->nonces, $accessToken);
+    }
+
+    /**
+     * The `token_type` a token answer must name (RFC 9449 §5): `DPoP` when it answers a request with a proof by
+     * \$key, `Bearer` otherwise. A `Bearer` token answering a proof is one the issuer did not bind, and would be sent
+     * as `DPoP`; a `DPoP` token answering none is bound to a key this client does not hold: both are refused.
+     */
+    private static function tokenType(?DpopKey $key): string
+    {
+        return $key === null ? 'bearer' : 'dpop';
     }
 
     private static function providerError(): SignInRefused

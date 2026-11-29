@@ -22,6 +22,7 @@ use SensitiveParameter;
  *
  * ```php
  * $attempt = SignInAttempt::begin($state, $nonce, $codeVerifier, ReturnTo::fromPath('/reports'));
+ * $attempt = SignInAttempt::begin($state, $nonce, $codeVerifier, ReturnTo::root(), dpopKey: DpopKey::generate());
  * ```
  */
 final readonly class SignInAttempt
@@ -30,6 +31,8 @@ final readonly class SignInAttempt
      * @param string $codeVerifier PKCE's `code_verifier` (RFC 7636)
      * @param string|null $acrValues the `acr_values` asked for (RFC 9470), or null
      * @param int|null $maxAge the `max_age` asked for, in seconds (OpenID Connect Core §3.1.2.1), or null
+     * @param DpopKey|null $dpopKey the DPoP key made for this sign-in, when DPoP is on (RFC 9449), or null: the
+     *        pushed request and the code are bound to it, and the session keeps it
      */
     private function __construct(
         public string $state,
@@ -38,6 +41,7 @@ final readonly class SignInAttempt
         public ReturnTo $returnTo,
         public ?string $acrValues,
         public ?int $maxAge,
+        public ?DpopKey $dpopKey,
     ) {
     }
 
@@ -49,6 +53,7 @@ final readonly class SignInAttempt
         ReturnTo $returnTo,
         ?string $acrValues = null,
         ?int $maxAge = null,
+        ?DpopKey $dpopKey = null,
     ): self {
         if ($state === '' || $nonce === '' || $codeVerifier === '' || $acrValues === '') {
             throw new InvalidArgumentException('A sign-in attempt has a state, a nonce and a code verifier.');
@@ -57,7 +62,7 @@ final readonly class SignInAttempt
             throw new InvalidArgumentException('A max age is a number of seconds, 0 or more.');
         }
 
-        return new self($state, $nonce, $codeVerifier, $returnTo, $acrValues, $maxAge);
+        return new self($state, $nonce, $codeVerifier, $returnTo, $acrValues, $maxAge, $dpopKey);
     }
 
     /** @return array<string, mixed> */
@@ -70,6 +75,7 @@ final readonly class SignInAttempt
             'returnTo' => $this->returnTo,
             'acrValues' => $this->acrValues,
             'maxAge' => $this->maxAge,
+            'dpopKey' => $this->dpopKey,
         ];
     }
 }

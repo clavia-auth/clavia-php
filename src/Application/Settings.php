@@ -54,6 +54,10 @@ use const PHP_URL_SCHEME;
  * - `signedOutPath`: where the browser lands once signed out, `/` by default: `appUrl` + this path is the
  *   `post_logout_redirect_uri` sent to the issuer, to be registered as one of the client's post-logout redirect URIs
  *   (OpenID Connect RP-Initiated Logout 1.0 §3).
+ * - `dpop`: DPoP (RFC 9449), off by default. On ({@see Settings::withDpop()}), every session gets an ES256 key of its
+ *   own ({@see DpopKey}), made at sign-in and sealed with it; the pushed request, the token requests and userinfo
+ *   carry proofs by it, and {@see Authentication::send()} sends its access token as `DPoP`. For a client registered
+ *   with `dpop_bound_access_tokens`, whose token requests the issuer refuses without a proof (`invalid_dpop_proof`).
  *
  * {@see Settings::fromEnvironment()} reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`,
  * `CLAVIA_APP_URL` and `CLAVIA_SESSION_KEY`; nothing else reads the environment.
@@ -65,7 +69,8 @@ use const PHP_URL_SCHEME;
  *     ->withAudience('https://reports.example.com')
  *     ->withAbsoluteLifetime(86_400)
  *     ->withIdleLifetime(2 * 3_600)
- *     ->withSignedOutPath('/goodbye');
+ *     ->withSignedOutPath('/goodbye')
+ *     ->withDpop();
  *
  * $settings = Settings::of(
  *     Issuer::fromUrl('https://auth.example.com'),
@@ -119,6 +124,7 @@ final readonly class Settings
         public string $base,
         private ?int $idle,
         public string $signedOutPath,
+        public bool $dpop,
     ) {
         $this->idleLifetime = $idle ?? min(self::DEFAULT_IDLE_LIFETIME, $absoluteLifetime);
     }
@@ -155,6 +161,7 @@ final readonly class Settings
             self::DEFAULT_BASE,
             null,
             self::DEFAULT_SIGNED_OUT_PATH,
+            false,
         );
     }
 
@@ -285,6 +292,15 @@ final readonly class Settings
     }
 
     /**
+     * DPoP (RFC 9449) on, or off again: with it, each session's access token is bound to a key of its own, made at
+     * sign-in. Sessions made before keep their `Bearer` token until they end.
+     */
+    public function withDpop(bool $on = true): self
+    {
+        return $this->with(dpop: $on);
+    }
+
+    /**
      * Where the issuer sends the browser once signed out there too: `{appUrl}{signedOutPath}`, the
      * `post_logout_redirect_uri` to register as the client's.
      */
@@ -332,6 +348,7 @@ final readonly class Settings
             'idleLifetime' => $this->idleLifetime,
             'base' => $this->base,
             'signedOutPath' => $this->signedOutPath,
+            'dpop' => $this->dpop,
         ];
     }
 
@@ -343,6 +360,7 @@ final readonly class Settings
         ?string $base = null,
         ?int $idle = null,
         ?string $signedOutPath = null,
+        ?bool $dpop = null,
     ): self {
         return new self(
             $this->issuer,
@@ -357,6 +375,7 @@ final readonly class Settings
             $base ?? $this->base,
             $idle ?? $this->idle,
             $signedOutPath ?? $this->signedOutPath,
+            $dpop ?? $this->dpop,
         );
     }
 

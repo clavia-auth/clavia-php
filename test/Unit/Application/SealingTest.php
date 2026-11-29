@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Clavia\Sdk\Test\Unit\Application;
 
+use Clavia\Sdk\Application\DpopKey;
 use Clavia\Sdk\Application\Handle;
 use Clavia\Sdk\Application\Person;
 use Clavia\Sdk\Application\ReturnTo;
@@ -24,11 +25,14 @@ use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
+use function json_encode;
 use function print_r;
 use function str_repeat;
 use function str_starts_with;
 use function strlen;
 use function substr;
+
+use const JSON_THROW_ON_ERROR;
 
 /** Handles, keys and sealed records: a leaked store opens nothing (clavia's `docs/design/sdks.md` §7). */
 final class SealingTest extends TestCase
@@ -159,6 +163,52 @@ final class SealingTest extends TestCase
         // An attempt that names another state is not this state's, whatever it was sealed under.
         $other = '{"state":"state-3","nonce":"n","codeVerifier":"v","returnTo":"/","acrValues":null,"maxAge":null}';
         self::assertNull(Sealing::openAttempt($keys, 'state-2', $keys->seal($other, 'clavia:attempt:state-2')));
+    }
+
+    public function testTheDpopKeyIsSealedWithTheAttemptAndTheSessionAndOpensAsItWas(): void
+    {
+        $keys = SessionKeys::fromKeys([SessionKeys::generate()]);
+        $digest = Handle::new()->digest();
+        $key = DpopKey::generate();
+        $attempt = SignInAttempt::begin('state-1', 'nonce-1', 'verifier-1', ReturnTo::root(), dpopKey: $key);
+        $tokens = self::session()->tokens;
+        $session = self::session()->withTokens(TokenSet::issued(
+            $tokens->accessToken,
+            $tokens->accessTokenExpiresAt,
+            $tokens->refreshToken,
+            $tokens->idToken,
+            $tokens->scopes,
+            $key,
+        ));
+
+        $sealedAttempt = Sealing::sealAttempt($keys, $attempt);
+        $sealedSession = Sealing::sealSession($keys, $digest, $session);
+
+        $openedAttempt = Sealing::openAttempt($keys, 'state-1', $sealedAttempt);
+        $openedSession = Sealing::openSession($keys, $digest, $sealedSession);
+        self::assertSame($key->privateJwk(), $openedAttempt?->dpopKey?->privateJwk());
+        self::assertSame($key->privateJwk(), $openedSession?->tokens->dpopKey?->privateJwk());
+        self::assertStringNotContainsString($key->privateJwk()['d'], $sealedAttempt . $sealedSession);
+        // Without DPoP, none; a record from before DPoP, with no such member, opens without one.
+        $without = Sealing::sealSession($keys, $digest, self::session());
+        self::assertNull(Sealing::openSession($keys, $digest, $without)?->tokens->dpopKey);
+        $before = '{"state":"state-4","nonce":"n","codeVerifier":"v","returnTo":"/","acrValues":null,"maxAge":null}';
+        $opened = Sealing::openAttempt($keys, 'state-4', $keys->seal($before, 'clavia:attempt:state-4'));
+        self::assertNotNull($opened);
+        self::assertNull($opened->dpopKey);
+    }
+
+    public function testARecordWhoseDpopKeyIsNotOneDoesNotOpen(): void
+    {
+        $keys = SessionKeys::fromKeys([SessionKeys::generate()]);
+        $jwk = DpopKey::generate()->privateJwk();
+        $wrongs = ['"a string"', '7', '{}', json_encode(['x' => DpopKey::generate()->x] + $jwk, JSON_THROW_ON_ERROR)];
+        foreach ($wrongs as $wrong) {
+            $json = '{"state":"state-5","nonce":"n","codeVerifier":"v","returnTo":"/","acrValues":null,"maxAge":null,'
+                . '"dpopKey":' . $wrong . '}';
+            $sealed = $keys->seal($json, 'clavia:attempt:state-5');
+            self::assertNull(Sealing::openAttempt($keys, 'state-5', $sealed), $wrong);
+        }
     }
 
     /** @return iterable<string, array{list<string>}> */
