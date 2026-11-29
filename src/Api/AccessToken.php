@@ -29,6 +29,7 @@ use function is_string;
  * $token = $request->getAttribute(AccessToken::class);
  * assert($token instanceof AccessToken);
  * $token->sub;                       // 'user_2x…', or null for a client acting as itself
+ * $token->machine;                   // true for a client acting as itself (its sub is its client_id)
  * $token->hasScope('read:reports');  // true
  * $token->claims['tenant'] ?? null;  // any other claim, as read
  * ```
@@ -44,6 +45,12 @@ final readonly class AccessToken
         public ?string $sub,
         /** The client the token was issued to; null when an introspection answer does not say. */
         public ?string $clientId,
+        /**
+         * Whether it is a client acting as itself: its `sub` is its `client_id` (RFC 9068 §2.2), both given. A
+         * route's level and sign-in age concern a person, so they don't apply to it (clavia's `docs/design/sdks.md`
+         * §2, _Step-up and machine tokens_). A token with no `sub` is no machine: its absence proves nothing.
+         */
+        public bool $machine,
         public array $scopes,
         /** When the person signed in (`auth_time`), in seconds since the epoch, or null. */
         public ?int $authTime,
@@ -75,6 +82,8 @@ final readonly class AccessToken
         return new self(
             $sub !== null && $sub !== '' && $sub !== $clientId ? $sub : null,
             $clientId,
+            // On positive evidence only: both given, and equal.
+            $clientId !== null && $clientId !== '' && $sub === $clientId,
             array_values(array_filter(explode(' ', $scope), static fn (string $s): bool => $s !== '')),
             self::int($claims, 'auth_time'),
             self::string($claims, 'acr'),

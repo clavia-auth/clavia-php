@@ -14,6 +14,7 @@ namespace Clavia\Sdk\Test\Unit\Api;
 use Clavia\Sdk\Api\AccessToken;
 use Clavia\Sdk\Api\CheckedBy;
 use Clavia\Sdk\Api\Introspection;
+use Clavia\Sdk\Api\Requirements;
 use Clavia\Sdk\Api\TokenRefusal;
 use Clavia\Sdk\Api\TokenRefused;
 use Clavia\Sdk\Api\Verifier;
@@ -134,6 +135,37 @@ final class IntrospectionTest extends TestCase
         $this->http->answer(self::ENDPOINT, $this->http->json($answer));
 
         self::assertSame(TokenRefusal::InvalidToken, $this->refused()->reason);
+    }
+
+    public function testAMachineTokenByIntrospectionIsSparedALevel(): void
+    {
+        $this->http->answer(self::ENDPOINT, $this->http->json(['sub' => 'reports-app'] + $this->active()));
+
+        $token = $this->verifier()->verify(
+            $this->request(),
+            Requirements::scopes('read:reports')->withAcr('urn:clavia:mfa')->withMaxAge(300),
+        );
+
+        self::assertTrue($token->machine);
+    }
+
+    public function testATokenWithNoSubIsHeldToALevel(): void
+    {
+        // Its absence proves no machine: RFC 7662 makes sub optional.
+        $answer = $this->active();
+        unset($answer['sub']);
+        $this->http->answer(self::ENDPOINT, $this->http->json($answer));
+        $verifier = $this->verifier();
+
+        self::assertFalse($verifier->verify($this->request())->machine);
+        foreach ([Requirements::none()->withAcr('urn:clavia:mfa'), Requirements::none()->withMaxAge(300)] as $route) {
+            try {
+                $verifier->verify($this->request(), $route);
+                self::fail('A token with no sub was spared a level.');
+            } catch (TokenRefused $refused) {
+                self::assertSame(TokenRefusal::InsufficientUserAuthentication, $refused->reason);
+            }
+        }
     }
 
     public function testNothingIsKeptUnlessAsked(): void
