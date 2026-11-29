@@ -13,7 +13,8 @@ JavaScript counterparts are [core](https://github.com/clavia-auth/clavia-js-core
 clavia). This repository holds slices 9 to 11: the core and `Clavia\Sdk\Api` (#1, cut into #4 to #8),
 `Clavia\Sdk\Application` (#2) and `Clavia\Sdk\Management` (#3). Here so far: the package and its toolchain (#4),
 the core's issuer, discovery, keys and errors (#5), the API's token checks (#6) and their DPoP binding (#7), and
-the example API with its end-to-end tests (#8), released as 0.1.0; the rest follows in its own slices.
+the example API with its end-to-end tests (#8), released as 0.1.0; then `Clavia\Sdk\Application`'s slices, and
+`Clavia\Sdk\Management`, the generated client (#3); the rest follows in its own slices.
 
 ## Working agreements
 
@@ -56,7 +57,7 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   Clavia's end-to-end stack over HTTP, the application through Clavia's own pages with a cookie jar, not a browser
   (`composer test-e2e`, test/E2e/README.md), which `.github/workflows/e2e.yml` starts from the release
   `composer.json` states (`extra.clavia.release`) and from `edge`, with `test/E2e/compose.override.yaml` merged in
-  for back-channel logout. PHPCS and Psalm cover `examples` too.
+  for back-channel logout. PHPCS and Psalm cover `examples` and `generator` too.
 - `src/Redis` holds the adapters on `ext-redis` (the replay cache, the session and attempt stores; Redis 7.0 or
   later, not a Cluster); `src/Testing` the contracts published for an application's own
   adapters (`ReplayCacheContract`, `SessionStoreContract`, `AttemptStoreContract`), which the SDK's own run too.
@@ -68,8 +69,15 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   provider behind a PSR-18 client that checks proofs as Clavia does.
 - `src/Api` is `Clavia\Sdk\Api`: `Verifier`, `RequireAccessToken`, `ProtectedResourceMetadata`, `TokenRefused`; its
   tests are in `test/Unit/Api`, with `Tokens`, which signs tokens with keys the tests hold.
-- `.docheader` is the header every PHP file starts with (`test/Unit/LicenseHeaderTest.php`, over `src`, `test`
-  and `examples`).
+- `src/Management` is `Clavia\Sdk\Management` (#3). `ManagementClient`, `Schemas` and `Operations/*` are generated:
+  never edit them, run `composer contract`. The generator is `generator/` (`Clavia\Sdk\Generator`, dev only, its YAML
+  read by `symfony/yaml`, a dev dependency), from `contract/management-api.yaml`, the document of the release
+  `composer.json` states (`composer contract -- --fetch` downloads it). `ClientCredentials`, `ManagementError`,
+  `ProblemDetail`, `Binary` and `Internal\ManagementHttp` are written by hand. `test/Unit/Generator/ContractTest.php`
+  fails `composer check` when the client and the document part; CI's `contract` job when the document and the
+  release's do. Neither `generator/` nor `contract/` is in the package.
+- `.docheader` is the header every PHP file starts with (`test/Unit/LicenseHeaderTest.php`, over `src`, `test`,
+  `examples` and `generator`; the generator writes it too).
 - `.github/workflows/ci.yml` runs `composer check` on PHP 8.4 and 8.5 with the highest dependencies the ranges
   allow, and the tests with the lowest; `release.yml` turns a tag into a GitHub release once it is checked (Packagist
   reads the tag itself); `board.yml` and `claude.yml` are the backlog's.

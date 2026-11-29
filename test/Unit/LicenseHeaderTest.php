@@ -38,7 +38,7 @@ final class LicenseHeaderTest extends TestCase
         $expected = "<?php\n\n" . $header . "\ndeclare(strict_types=1);\n";
 
         $missing = [];
-        foreach (['src', 'test', 'examples'] as $directory) {
+        foreach (['src', 'test', 'examples', 'generator'] as $directory) {
             if (!is_dir($root . '/' . $directory)) {
                 continue;
             }

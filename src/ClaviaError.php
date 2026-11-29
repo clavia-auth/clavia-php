@@ -39,6 +39,7 @@ use Throwable;
  *             ? $responses->createResponse(StatusCodeInterface::STATUS_SEE_OTHER)
  *                 ->withHeader('Location', $error->signInPath('/reports'))
  *             : throw $error,
+ *         ErrorKind::ManagementError => $responses->createResponse(StatusCodeInterface::STATUS_BAD_GATEWAY),
  *     };
  * }
  * ```

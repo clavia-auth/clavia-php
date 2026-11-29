@@ -1,8 +1,8 @@
 name: End to end
 
-# The example API of examples/api and the example application of examples/app against Clavia as it is deployed:
-# the stack of clavia's test/e2e (Caddy with the production Caddyfile and a test certificate, PHP-FPM, PostgreSQL,
-# Redis, OpenFGA, Mailpit), run from the published image of the Clavia release composer.json states
+# The example API of examples/api, the example application of examples/app and the Management client against Clavia
+# as it is deployed: the stack of clavia's test/e2e (Caddy with the production Caddyfile and a test certificate,
+# PHP-FPM, PostgreSQL, Redis, OpenFGA, Mailpit), run from the published image of the Clavia release composer.json states
 # (extra.clavia.release) and from `edge` (docs/design/sdks.md §2, *Versions*, §8; clavia's
 # docs/design/end-to-end-scenarios.md). test/E2e/README.md says what it checks and how to run it on a machine.
 on:

@@ -47,6 +47,7 @@
         "phpunit/phpunit": "^13.0",
         "psalm/plugin-phpunit": "^0.22.2",
         "squizlabs/php_codesniffer": "^4.0",
+        "symfony/yaml": "^7.4.23 || ^8.0",
         "vimeo/psalm": "^6.13"
     },
     "suggest": {
@@ -62,7 +63,8 @@
     },
     "autoload-dev": {
         "psr-4": {
-            "Clavia\\Sdk\\Test\\": "test/"
+            "Clavia\\Sdk\\Test\\": "test/",
+            "Clavia\\Sdk\\Generator\\": "generator/"
         }
     },
     "config": {
@@ -84,11 +86,13 @@
         "static-analysis": "psalm --no-progress",
         "test": "phpunit --colors=always",
         "test-redis": "phpunit --colors=always --testsuite Redis",
-        "test-e2e": "phpunit --colors=always --testsuite E2e"
+        "test-e2e": "phpunit --colors=always --testsuite E2e",
+        "contract": "php generator/generate.php"
     },
     "scripts-descriptions": {
         "check": "Everything a change must pass: coding standard, static analysis, tests.",
         "test-redis": "The Redis adapters against a real Redis at CLAVIA_TEST_REDIS (host:port).",
-        "test-e2e": "The example API against Clavia's end-to-end stack (test/E2e/README.md)."
+        "test-e2e": "The example API against Clavia's end-to-end stack (test/E2e/README.md).",
+        "contract": "The Management API client, generated again from contract/management-api.yaml (--fetch: download the stated release's first; --check: fail when they part)."
     }
 }

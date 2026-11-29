@@ -74,3 +74,41 @@ jobs:
         env:
           CLAVIA_TEST_REDIS: 127.0.0.1:6379
         run: composer test-redis
+
+  # The client is generated from the Management API document of the Clavia release composer.json states
+  # (extra.clavia.release): fetched again from that release's tag and generated again, nothing may differ from what is
+  # committed (clavia's docs/design/sdks.md §8, *Generated code*). composer check compares the committed client with
+  # the committed document (test/Unit/Generator/ContractTest.php); this compares the document with the release's.
+  contract:
+    name: The client matches the stated release's document
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      # Documentation alone (*.md) is read by neither the document nor the client: the steps below are skipped, and
+      # the job still reports.
+      - id: changes
+        uses: ./.github/actions/documentation-only
+
+      - uses: shivammathur/setup-php@v2
+        if: steps.changes.outputs.code == 'true'
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+
+      - name: Install the dependencies
+        if: steps.changes.outputs.code == 'true'
+        run: composer update --no-interaction --no-progress
+
+      - name: Fetch the document and generate the client again
+        if: steps.changes.outputs.code == 'true'
+        run: composer contract -- --fetch
+
+      - name: Nothing differs
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          git add --intent-to-add -- contract src/Management
+          git diff --exit-code -- contract src/Management \
+            || { echo "::error::The client and the document part: run 'composer contract -- --fetch' and commit."; exit 1; }
