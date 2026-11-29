@@ -17,10 +17,12 @@ the example API with its end-to-end tests (#8), released as 0.1.0; the rest foll
 
 ## Working agreements
 
-- **Work goes through the backlog and pull requests.** Claude takes an issue, works on a branch, commits,
-  pushes and opens a pull request; the maintainer reviews and merges. Claude never merges, approves, or pushes
-  to `main`. The steps are skills in `.claude/skills/`: `ticket-pick`, `ticket-work`, `ticket-review`,
-  `ticket-triage`, `ticket-design`, `ticket-release`; `CONTRIBUTING.md` describes the board they move issues on.
+- **Work goes through the backlog and pull requests.** Claude takes an issue, works on a branch, commits, pushes
+  and opens a pull request, then merges it itself, squashed, once every required check is green, unless the
+  maintainer said to wait for their review. Claude never approves, pushes to `main` or bypasses a ruleset
+  (`--admin`); a design's pull request is the maintainer's to merge, and a release tag waits for their go. The
+  steps are skills in `.claude/skills/`: `ticket-pick`, `ticket-work`, `ticket-review`, `ticket-triage`,
+  `ticket-design`, `ticket-release`; `CONTRIBUTING.md` describes the board they move issues on.
 - **No attribution trailer or signature** in commit messages or pull request bodies.
 - The design in clavia's `docs/design/sdks.md` is the source of truth for the public surface; a change to it
   goes through that document first.
