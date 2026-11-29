@@ -34,7 +34,9 @@ use function explode;
 use function hash;
 use function http_build_query;
 use function is_array;
+use function is_string;
 use function json_decode;
+use function preg_match;
 use function str_ends_with;
 use function strtolower;
 use function trim;
@@ -45,7 +47,9 @@ use const PHP_QUERY_RFC1738;
 /**
  * Every call to the issuer goes through here: to a URL the issuer permits (https), with `GET` or a form `POST`,
  * following no redirect, and taking only a `200` with a JSON object. A failure is logged by endpoint, problem and
- * status, never by body, and raised as an {@see IssuerUnavailable}.
+ * status, never by body, and raised as an {@see IssuerUnavailable}. Of a form `POST` answered `400` or `401`, the
+ * OAuth 2.0 error answer (RFC 6749 §5.2), the `error` code alone is read, so a refused refresh token
+ * (`invalid_grant`) can be told from an outage; never its `error_description`.
  *
  * It also holds what the issuer's caches share: the clock, and the PSR-16 cache with the SDK's keys in it.
  *
@@ -54,6 +58,9 @@ use const PHP_QUERY_RFC1738;
  */
 final readonly class IssuerHttp
 {
+    /** An OAuth 2.0 `error` code: RFC 6749 §5.2's characters, at most 64 of them. */
+    private const string ERROR_CODE = '/^[\x20\x21\x23-\x5B\x5D-\x7E]{1,64}$/D';
+
     public function __construct(
         public Issuer $issuer,
         private ClientInterface $client,
@@ -107,7 +114,7 @@ final readonly class IssuerHttp
             $request = $request->withHeader($name, $value);
         }
 
-        return $this->send($endpoint, $url, $request, $status);
+        return $this->send($endpoint, $url, $request, $status, true);
     }
 
     /**
@@ -119,6 +126,7 @@ final readonly class IssuerHttp
         string $url,
         RequestInterface $request,
         int $expected = StatusCodeInterface::STATUS_OK,
+        bool $oauth = false,
     ): array {
         if (!$this->issuer->permits($url)) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::InsecureUrl));
@@ -138,7 +146,15 @@ final readonly class IssuerHttp
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::Redirected, $status));
         }
         if ($status !== $expected) {
-            throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::UnexpectedStatus, $status));
+            $code = $oauth
+                && ($status === StatusCodeInterface::STATUS_BAD_REQUEST
+                    || $status === StatusCodeInterface::STATUS_UNAUTHORIZED)
+                ? self::errorCode($response)
+                : null;
+
+            throw $this->failed(
+                new IssuerUnavailable($endpoint, IssuerProblem::UnexpectedStatus, $status, null, $code),
+            );
         }
         if (!self::isJson($response->getHeaderLine('Content-Type'))) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::NotJson, $status));
@@ -161,14 +177,14 @@ final readonly class IssuerHttp
         return [$json, $response];
     }
 
-    /** Logs $error by endpoint, problem and status, and hands it back to be thrown. */
+    /** Logs $error by endpoint, problem, status and `error` code, and hands it back to be thrown. */
     public function failed(IssuerUnavailable $error): IssuerUnavailable
     {
-        $this->logger->warning('The issuer\'s {endpoint} could not be used: {problem}.', [
-            'endpoint' => $error->endpoint,
-            'problem' => $error->problem->value,
-            'status' => $error->status,
-        ]);
+        $context = ['endpoint' => $error->endpoint, 'problem' => $error->problem->value, 'status' => $error->status];
+        if ($error->errorCode !== null) {
+            $context['code'] = $error->errorCode;
+        }
+        $this->logger->warning('The issuer\'s {endpoint} could not be used: {problem}.', $context);
 
         return $error;
     }
@@ -209,6 +225,24 @@ final readonly class IssuerHttp
     private function key(string $name): string
     {
         return 'clavia.' . hash('sha256', $this->issuer->url) . '.' . $name;
+    }
+
+    /** The `error` member of an OAuth 2.0 error answer (RFC 6749 §5.2), when it is one; nothing else is read. */
+    private static function errorCode(ResponseInterface $response): ?string
+    {
+        if (!self::isJson($response->getHeaderLine('Content-Type'))) {
+            return null;
+        }
+        try {
+            /** @var mixed $json */
+            $json = json_decode((string) $response->getBody(), true, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+        /** @var mixed $code */
+        $code = is_array($json) ? ($json['error'] ?? null) : null;
+
+        return is_string($code) && preg_match(self::ERROR_CODE, $code) === 1 ? $code : null;
     }
 
     /** `application/json`, or any `+json` type such as `application/jwk-set+json` (RFC 7517 §8.5). */

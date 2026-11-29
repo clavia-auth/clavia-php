@@ -307,6 +307,7 @@ final class IntrospectionTest extends TestCase
             'endpoint' => 'introspection_endpoint',
             'problem' => 'unexpected_status',
             'status' => StatusCodeInterface::STATUS_UNAUTHORIZED,
+            'code' => 'invalid_client',
         ], $this->logger->lines[0]['context']);
         self::assertStringNotContainsString(self::SECRET, serialize($this->logger->lines));
         self::assertStringNotContainsString(self::TOKEN, serialize($this->logger->lines));
