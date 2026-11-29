@@ -35,6 +35,7 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\SimpleCache\CacheInterface;
 
 use function base64_encode;
+use function is_array;
 use function parse_str;
 use function print_r;
 use function serialize;
@@ -118,6 +119,8 @@ final class IntrospectionTest extends TestCase
         yield 'no audience' => [['aud' => null] + self::answer()];
         yield 'expired' => [['exp' => 0] + self::answer()];
         yield 'bound to a key' => [['cnf' => ['jkt' => 'abc']] + self::answer()];
+        yield 'a refresh token' => [['token_type' => 'refresh_token'] + self::answer()];
+        yield 'an ID token' => [['token_type' => 'urn:ietf:params:oauth:token-type:id_token'] + self::answer()];
     }
 
     /** @param array<string, mixed> $answer */
@@ -158,6 +161,43 @@ final class IntrospectionTest extends TestCase
         $this->clock->advance(1);
         $this->verifier($introspection, $cache)->verify($this->request());
         self::assertSame(2, $this->http->sent(self::ENDPOINT));
+    }
+
+    public function testAnAnswerKeptForOneApiIsNeverTakenByAnotherSharingTheCache(): void
+    {
+        // The reports API caches an answer for its token; the billing API, on the same issuer and the same cache,
+        // is sent that token: it is not for billing, and a cache hit must not say otherwise.
+        $this->http->answer(self::ENDPOINT, $this->http->json($this->active()));
+        $cache = new ArrayCache();
+        $introspection = Introspection::asClient('reports-api', self::SECRET)->cachedFor(60);
+        $this->verifier($introspection, $cache)->verify($this->request());
+
+        $billing = $this->verifier(
+            Introspection::asClient('billing-api', self::SECRET)->cachedFor(60),
+            $cache,
+            'https://billing.example.com',
+        );
+
+        self::assertSame(TokenRefusal::InvalidToken, $this->refusedBy($billing)->reason);
+        self::assertSame(2, $this->http->sent(self::ENDPOINT));
+    }
+
+    public function testACachedAnswerIsHeldToTheSameChecks(): void
+    {
+        $this->http->answer(self::ENDPOINT, $this->http->json($this->active()));
+        $cache = new ArrayCache();
+        $introspection = Introspection::asClient('reports-api', self::SECRET)->cachedFor(60);
+        $this->verifier($introspection, $cache)->verify($this->request());
+        /** @var mixed $value */
+        foreach ($cache->values as $name => $value) {
+            if (is_array($value) && isset($value['claims'])) {
+                $cache->values[$name] = ['claims' => ['aud' => 'https://billing.example.com'] + $this->active()]
+                    + $value;
+            }
+        }
+
+        $this->refusedBy($this->verifier($introspection, $cache));
+        self::assertSame(1, $this->http->sent(self::ENDPOINT));
     }
 
     public function testAnAnswerIsNeverKeptPastTheTokensExpiry(): void
@@ -291,8 +331,11 @@ final class IntrospectionTest extends TestCase
         return ['exp' => $this->now + 300] + self::answer();
     }
 
-    private function verifier(?Introspection $introspection = null, ?CacheInterface $cache = null): Verifier
-    {
+    private function verifier(
+        ?Introspection $introspection = null,
+        ?CacheInterface $cache = null,
+        string $audience = Tokens::AUDIENCE,
+    ): Verifier {
         return new Verifier(
             new Discovery(
                 Issuer::fromUrl(Tokens::ISSUER),
@@ -303,8 +346,8 @@ final class IntrospectionTest extends TestCase
                 $this->clock,
                 $this->logger,
             ),
-            Tokens::AUDIENCE,
-            'https://reports.example.com',
+            $audience,
+            $audience,
             $introspection ?? Introspection::asClient('reports-api', self::SECRET),
         );
     }
