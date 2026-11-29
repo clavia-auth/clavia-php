@@ -24,6 +24,7 @@ use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Message\StreamInterface;
 use Psr\Log\LoggerInterface;
 use Psr\SimpleCache\CacheInterface;
 use Psr\SimpleCache\InvalidArgumentException;
@@ -305,6 +306,21 @@ final readonly class IssuerHttp
         return $this->clock->now()->getTimestamp();
     }
 
+    /**
+     * A request to an API, made with the PSR-17 factory every call to the issuer is made with, for
+     * {@see IssuerHttp::sendToApi()}: the Management API's ({@see ManagementHttp}).
+     */
+    public function createRequest(string $method, string $url): RequestInterface
+    {
+        return $this->requests->createRequest($method, $url);
+    }
+
+    /** A body for {@see IssuerHttp::createRequest()}'s request. */
+    public function createStream(string $contents): StreamInterface
+    {
+        return $this->streams->createStream($contents);
+    }
+
     /** What the cache holds under the SDK's $name for this issuer, or null; a broken cache is a miss. */
     public function cached(string $name): mixed
     {
@@ -322,6 +338,16 @@ final readonly class IssuerHttp
             $this->cache->set($this->key($name), $value, $seconds);
         } catch (InvalidArgumentException) {
             // A cache that refuses the key is one that keeps nothing.
+        }
+    }
+
+    /** Removes what the cache holds under the SDK's $name for this issuer. */
+    public function forget(string $name): void
+    {
+        try {
+            $this->cache->delete($this->key($name));
+        } catch (InvalidArgumentException) {
+            // A cache that refuses the key kept nothing under it.
         }
     }
 
