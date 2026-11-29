@@ -49,9 +49,12 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   `src/Internal` is the SDK's own (`@psalm-internal Clavia\Sdk`), not public surface: every call to the issuer goes
   through `Internal\IssuerHttp`, every signed token the SDK reads through `Internal\Jws`, every DPoP proof through
   `Internal\DpopProof`.
-- `examples/api` is an API on the SDK alone, under PHP's built-in server; `test/E2e` drives it against Clavia's
-  end-to-end stack (`composer test-e2e`, test/E2e/README.md), which `.github/workflows/e2e.yml` starts from the release
-  `composer.json` states (`extra.clavia.release`) and from `edge`. PHPCS and Psalm cover `examples` too.
+- `examples/api` is an API on the SDK alone, and `examples/app` a server-rendered application signing people in
+  (`Routes`, `RequireSession`, the Redis stores), both under PHP's built-in server; `test/E2e` drives them against
+  Clavia's end-to-end stack over HTTP, the application through Clavia's own pages with a cookie jar, not a browser
+  (`composer test-e2e`, test/E2e/README.md), which `.github/workflows/e2e.yml` starts from the release
+  `composer.json` states (`extra.clavia.release`) and from `edge`, with `test/E2e/compose.override.yaml` merged in
+  for back-channel logout. PHPCS and Psalm cover `examples` too.
 - `src/Redis` holds the adapters on `ext-redis` (the replay cache, the session and attempt stores; Redis 7.0 or
   later, not a Cluster); `src/Testing` the contracts published for an application's own
   adapters (`ReplayCacheContract`, `SessionStoreContract`, `AttemptStoreContract`), which the SDK's own run too.

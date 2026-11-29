@@ -35,6 +35,9 @@ use const JSON_THROW_ON_ERROR;
  */
 final class Management
 {
+    /** The name of every person {@see Management::person()} registers. */
+    public const string PERSON_NAME = 'clavia-php end to end';
+
     private ?string $token = null;
 
     /** @var list<callable(): mixed> */
@@ -117,6 +120,41 @@ final class Management
         return $id;
     }
 
+    /**
+     * A first-party confidential web application at \$appUrl, as examples/app runs: code and refresh token grants,
+     * `client_secret_basic`, its callback and its signed-out page registered, a password connection; with
+     * \$backChannelLogoutUri, told of every session that ends at Clavia, by `sid`. Its id and secret.
+     *
+     * @return array{string, string}
+     */
+    public function webApplication(string $name, string $appUrl, ?string $backChannelLogoutUri = null): array
+    {
+        $created = $this->call(RequestMethodInterface::METHOD_POST, '/clients', [
+            'name' => $name,
+            'client_type' => 'confidential',
+            'token_endpoint_auth_method' => 'client_secret_basic',
+            'redirect_uris' => [$appUrl . '/auth/callback'],
+            'post_logout_redirect_uris' => [$appUrl . '/'],
+            'grant_types' => ['authorization_code', 'refresh_token'],
+            'response_types' => ['code'],
+            'is_first_party' => true,
+            'connections' => ['password'],
+        ] + ($backChannelLogoutUri === null ? [] : [
+            'backchannel_logout_uri' => $backChannelLogoutUri,
+            'backchannel_logout_session_required' => true,
+        ]));
+        $id = self::string($created, 'client_id');
+        $this->cleanup[] = fn (): array => $this->call(RequestMethodInterface::METHOD_DELETE, '/clients/' . $id);
+
+        return [$id, self::string($created, 'client_secret')];
+    }
+
+    /** End every session of the person at Clavia, as an operator does: their applications are told (back-channel). */
+    public function endSessions(string $userId): void
+    {
+        $this->call(RequestMethodInterface::METHOD_DELETE, '/users/' . $userId . '/sessions');
+    }
+
     /** A person who signs in with a password; their id. */
     public function person(string $email, string $password): string
     {
@@ -124,7 +162,7 @@ final class Management
             'email' => $email,
             'password' => $password,
             'email_verified' => true,
-            'name' => 'clavia-php end to end',
+            'name' => self::PERSON_NAME,
         ]);
         $id = self::string($created, 'id');
         $this->cleanup[] = fn (): array => $this->call(RequestMethodInterface::METHOD_DELETE, '/users/' . $id);

@@ -1,0 +1,11 @@
+# Merged into clavia's end-to-end stack (CLAVIA_E2E_COMPOSE_OVERRIDE, which clavia's test/e2e/up.sh and down.sh
+# read): to Clavia's containers, `app.clavia.test` is this machine, where the example application answers its
+# back-channel logout URI over https with the stack's own certificate (*.clavia.test). `php` posts logout tokens;
+# `scheduler` runs the deliveries Clavia queues.
+services:
+  php:
+    extra_hosts:
+      - "app.clavia.test:host-gateway"
+  scheduler:
+    extra_hosts:
+      - "app.clavia.test:host-gateway"
