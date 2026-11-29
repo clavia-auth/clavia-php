@@ -7,12 +7,11 @@ It speaks standards only (OpenID Connect, RFC 9068, RFC 9449, RFC 7662, RFC 9470
 from the issuer's discovery document, and holds [Clavia](https://github.com/clavia-auth/clavia)'s security rules
 on the client side.
 
-> **Not released yet.** The package, its toolchain, the issuer's discovery and keys, and the API's token checks are
-> in place; the rest arrives in the slices of
-> [#1](https://github.com/clavia-auth/clavia-php/issues/1) (`Clavia\Sdk\Api`),
-> [#2](https://github.com/clavia-auth/clavia-php/issues/2) (`Clavia\Sdk\Application`) and
-> [#3](https://github.com/clavia-auth/clavia-php/issues/3) (`Clavia\Sdk\Management`). The design is
-> [`docs/design/sdks.md`](https://github.com/clavia-auth/clavia/blob/main/docs/design/sdks.md) in clavia.
+> **0.1.0: `Clavia\Sdk\Api`.** Access token checks for an API are released; sign-in for applications
+> ([#2](https://github.com/clavia-auth/clavia-php/issues/2), `Clavia\Sdk\Application`) and the Management API client
+> ([#3](https://github.com/clavia-auth/clavia-php/issues/3), `Clavia\Sdk\Management`) come next. The design is
+> [`docs/design/sdks.md`](https://github.com/clavia-auth/clavia/blob/main/docs/design/sdks.md) in clavia; what each
+> release holds is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -28,8 +27,10 @@ on the client side.
 ## Installation
 
 ```bash
-composer require clavia-auth/clavia-php
+composer require clavia-auth/clavia-php:^0.1
 ```
+
+Before 1.0, a minor version may carry breaking changes (the changelog says what to do), so require a minor range.
 
 ## The issuer
 
