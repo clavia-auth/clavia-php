@@ -53,8 +53,11 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   end-to-end stack (`composer test-e2e`, test/E2e/README.md), which `.github/workflows/e2e.yml` starts from the release
   `composer.json` states (`extra.clavia.release`) and from `edge`. PHPCS and Psalm cover `examples` too.
 - `src/Redis` holds the adapters on `ext-redis`; `src/Testing` the contracts published for an application's own
-  adapters (`ReplayCacheContract`), which the SDK's own run too. `test/Redis` runs them against a real Redis at
-  `CLAVIA_TEST_REDIS` (`composer test-redis`; CI starts a Redis service): `composer check` needs no service.
+  adapters (`ReplayCacheContract`, `SessionStoreContract`, `AttemptStoreContract`), which the SDK's own run too.
+  `test/Redis` runs them against a real Redis at `CLAVIA_TEST_REDIS` (`composer test-redis`; CI starts a Redis
+  service): `composer check` needs no service.
+- `src/Application` is `Clavia\Sdk\Application`, sign-in (#2, cut into #25 and #18 to #23): so far its values,
+  handles, sealing (`SessionKeys`, `Internal\Sealing`) and the store ports with their in-memory adapters.
 - `src/Api` is `Clavia\Sdk\Api`: `Verifier`, `RequireAccessToken`, `ProtectedResourceMetadata`, `TokenRefused`; its
   tests are in `test/Unit/Api`, with `Tokens`, which signs tokens with keys the tests hold.
 - `.docheader` is the header every PHP file starts with (`test/Unit/LicenseHeaderTest.php`, over `src`, `test`
