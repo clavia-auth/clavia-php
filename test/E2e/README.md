@@ -52,6 +52,11 @@ its own example:
   sign in again with the `acr_values` the API named; Clavia asks for the missing factor only, not the password,
   and the person sets up an authenticator app (the code computed by the test, RFC 6238). The new session replaces
   the old one, and the API answers `200`.
+- **DPoP**, as clavia-js-core's `test/e2e/dpop.test.ts`: a client registered with `dpop_bound_access_tokens`, whose
+  every token request Clavia refuses without a proof, signs in with `CLAVIA_DPOP=1`; its session holds its key, and
+  its access token names the key's thumbprint (`cnf.jkt`). `/api` calls userinfo through `send()` with the bound
+  token and a proof; the same token sent as `Bearer` is refused (`401`). Its access token marked expired, `/api`
+  refreshes with a proof by the same key, and the new token is bound and refused as `Bearer` too.
 
 The APIs, clients, people and roles are registered through the Management API, as the seeded machine client, under
 names of this run, and removed at the end. Machine clients are granted from Clavia's shell

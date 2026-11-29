@@ -8,7 +8,7 @@ PSR-17 implementation. All of it is in one file, [`index.php`](index.php).
 | ------------ | ------------------------------------------------------------------------------------------------------- |
 | `GET /`      | Who is signed in, from `session()`, with a sign-in link or a sign-out form                              |
 | `GET /token` | The session's access token from `accessToken()`, refreshed first when it is due, as a fingerprint only: the token stays on the server |
-| `GET /api`   | Behind `RequireSession`: calls `CLAVIA_EXAMPLE_API` with the session's access token. An API that asks for a stronger sign-in (RFC 9470, `StepUpRequired`) sends the person to sign in again at that level, and back here |
+| `GET /api`   | Behind `RequireSession`: calls `CLAVIA_EXAMPLE_API` with the session's access token, through `send()` (`Bearer`, or `DPoP` with a proof). An API that asks for a stronger sign-in (RFC 9470, `StepUpRequired`) sends the person to sign in again at that level, and back here |
 | `/auth/*`    | `Routes`: sign-in, the callback, sign-out (`POST`) and back-channel logout                              |
 
 The example isn't published: the end-to-end tests drive it ([`test/E2e`](../../test/E2e)).
@@ -53,6 +53,7 @@ speak: in production the web server in front of the application terminates TLS. 
 | `CLAVIA_AUDIENCE`                                | The one API the session's access token is for, if any                                |
 | `CLAVIA_SCOPES`                                  | What to ask for, space-separated; `openid profile email` by default                  |
 | `CLAVIA_EXAMPLE_API`                             | The URL `/api` calls with the session's access token                                 |
+| `CLAVIA_DPOP`                                    | `1` for DPoP: a client registered with `dpop_bound_access_tokens` needs it           |
 | `CLAVIA_EXAMPLE_CONNECT_TO`, `CLAVIA_EXAMPLE_CA` | For the end-to-end tests: Clavia's names reached at `address:port`, trusting this CA |
 
 PHP's built-in server runs `index.php` afresh for each request, in as many processes as `PHP_CLI_SERVER_WORKERS`

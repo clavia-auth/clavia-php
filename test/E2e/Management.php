@@ -123,12 +123,17 @@ final class Management
     /**
      * A first-party confidential web application at \$appUrl, as examples/app runs: code and refresh token grants,
      * `client_secret_basic`, its callback and its signed-out page registered, a password connection; with
-     * \$backChannelLogoutUri, told of every session that ends at Clavia, by `sid`. Its id and secret.
+     * \$backChannelLogoutUri, told of every session that ends at Clavia, by `sid`; with \$dpop, registered with
+     * `dpop_bound_access_tokens`, so every token request without a proof is refused. Its id and secret.
      *
      * @return array{string, string}
      */
-    public function webApplication(string $name, string $appUrl, ?string $backChannelLogoutUri = null): array
-    {
+    public function webApplication(
+        string $name,
+        string $appUrl,
+        ?string $backChannelLogoutUri = null,
+        bool $dpop = false,
+    ): array {
         $created = $this->call(RequestMethodInterface::METHOD_POST, '/clients', [
             'name' => $name,
             'client_type' => 'confidential',
@@ -142,7 +147,7 @@ final class Management
         ] + ($backChannelLogoutUri === null ? [] : [
             'backchannel_logout_uri' => $backChannelLogoutUri,
             'backchannel_logout_session_required' => true,
-        ]));
+        ]) + ($dpop ? ['dpop_bound_access_tokens' => true] : []));
         $id = self::string($created, 'client_id');
         $this->cleanup[] = fn (): array => $this->call(RequestMethodInterface::METHOD_DELETE, '/clients/' . $id);
 
