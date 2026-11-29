@@ -5,8 +5,10 @@ description: Take one the Clavia PHP SDK issue from Ready to a pull request awai
 
 # Work a ticket
 
-Roles: **Claude does the work, the maintainer reviews and merges.** Claude never merges,
-approves, pushes to `main`, closes an issue by hand, or rewrites history someone has reviewed.
+Roles: **Claude does the work and merges it once its checks are green; the maintainer reviews
+when they choose.** Claude merges its own pull request (step 8) unless the maintainer said to
+wait for their review, or it is a design's. Claude never approves, pushes to `main`, bypasses
+a ruleset (`--admin`), closes an issue by hand, or rewrites history someone has reviewed.
 `main` is protected: every change reaches it through a pull request with green checks.
 
 ## 1. Understand
@@ -80,5 +82,20 @@ gh pr checks <pr> --watch
 # REST: gh api repos/clavia-auth/clavia-php/commits/<sha>/check-runs --jq '.check_runs[] | "\(.name) \(.conclusion)"'
 ```
 
-A red check is Claude's to fix before handing over. Then report in one or two lines: the pull
-request, what changed, and what to look at. Review feedback goes through **ticket-review**.
+A red check is Claude's to fix before merging. Review feedback, before or after the merge,
+goes through **ticket-review**.
+
+## 8. Merge
+
+Unless the maintainer asked to review it first, or it is a design's (**ticket-design**: agreeing on a
+design is theirs), merge once every required check is green and no review thread is open:
+
+```bash
+gh pr view <pr> --json state,mergeable,mergeStateStatus,isDraft   # OPEN, MERGEABLE, CLEAN, not a draft
+gh pr merge <pr> --squash --delete-branch                         # never --admin
+```
+
+A merge the ruleset refuses, or a check that stays red, is reported to the maintainer, never forced.
+Then check that the merge holds what was pushed (a commit pushed after the merge is not in it), and
+report in one or two lines: the pull request, what changed, that it is merged, and what to look at.
+A release's tag still waits for the maintainer's go (**ticket-release**).

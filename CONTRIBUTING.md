@@ -68,9 +68,12 @@ composer update   # back to the highest
 
 ## Working with Claude
 
-Claude does most of the implementation; the maintainer reviews and merges. Claude never merges,
-approves, or pushes to `main`. The steps are skills in `.claude/skills/`, which Claude Code loads
-in this repository:
+Claude does most of the implementation, and merges its own pull requests, squashed, once every
+required check is green, unless the maintainer asked to review first; the maintainer reviews when
+they choose, and can stop or revert any change. Claude never approves, pushes to `main` or
+bypasses a ruleset (`--admin`); a design's pull request is the maintainer's to merge, and a
+release tag waits for their go. The steps are skills in `.claude/skills/`, which Claude Code
+loads in this repository:
 
 | Skill            | Use it to                                                | Ask for example                |
 | ---------------- | -------------------------------------------------------- | ------------------------------ |
