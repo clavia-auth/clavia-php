@@ -86,12 +86,13 @@ All notable changes to this package are recorded here. It follows
 
 ### Changed
 
+- **`web-token/jwt-library` 4.3 or later** is required (it was 4.1.11): 4.3 deprecates the APIs this package's
+  tests used, and their replacements exist from 4.3 only. Nothing changes for an application.
 - **`IssuerUnavailable` carries the OAuth 2.0 `error` code of an error answer** (`errorCode`), when a form `POST` to the
   issuer (the token, pushed authorization request and introspection endpoints) is answered `400` or `401` with one
   (RFC 6749 §5.2). Nothing else of the body is read, never its `error_description`. The code is logged with the
   endpoint, the problem and the status, so a refused client (`invalid_client`) is told from an outage, and kept in
   `SignInRefused::$errorCode`.
-
 - **A route's `acr` and `max_age` no longer apply to a client acting as itself.** That is a token whose `sub` is its
   `client_id` (RFC 9068 §2.2), now `Api\AccessToken::$machine`. Such a token has no person to step up, so it was
   refused with a challenge it could never meet. Clavia's own Management API already lets it through
