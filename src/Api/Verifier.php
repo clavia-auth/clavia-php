@@ -13,11 +13,16 @@ namespace Clavia\Sdk\Api;
 
 use Clavia\Sdk\ClientAuthentication;
 use Clavia\Sdk\Discovery;
+use Clavia\Sdk\Internal\DpopProof;
 use Clavia\Sdk\Internal\Jws;
+use Clavia\Sdk\Internal\Url;
 use Clavia\Sdk\IssuerProblem;
 use Clavia\Sdk\IssuerUnavailable;
+use Clavia\Sdk\ReplayCache;
 use InvalidArgumentException;
 use Psr\Http\Message\ServerRequestInterface;
+use RuntimeException;
+use Throwable;
 
 use function array_diff;
 use function base64_encode;
@@ -31,8 +36,10 @@ use function min;
 use function parse_url;
 use function preg_match;
 use function rtrim;
+use function str_contains;
 use function strtolower;
 use function substr_count;
+use function trim;
 use function urlencode;
 
 use const PHP_URL_PATH;
@@ -42,8 +49,9 @@ use const PHP_URL_QUERY;
  * Checks the access tokens an API is sent (clavia's `docs/design/sdks.md` §2 _Token checks (API)_ and §5.6), as
  * `@clavia-auth/core/api` does:
  *
- * - Credentials come from the `Authorization` header only, as `Bearer` (RFC 6750 §2.1): never the query, never the
- *   body. No header, or another scheme, is a bare challenge.
+ * - Credentials come from the `Authorization` header only (RFC 6750 §2.1): never the query, never the body. `Bearer`,
+ *   or `DPoP` with exactly one `DPoP` proof header (RFC 9449 §7). No header, or another scheme, is a bare challenge
+ *   naming both.
  * - A JWT (RFC 9068) is verified here: `typ` `at+jwt`; the issuer's key by `kid`, with the key's own algorithm,
  *   never the header's (`none` never passes); `iss` exactly the issuer; `aud` this API's audience; `exp` (and `nbf`)
  *   with the leeway, 30 seconds by default, 0 to 120.
@@ -51,7 +59,9 @@ use const PHP_URL_QUERY;
  *   endpoint (RFC 7662): it must be `active`, then holds to the same `iss`, `aud` and `exp` checks.
  * - The audience is checked before any scope. Then the route's scopes (`403 insufficient_scope`), then its level
  *   and how recent the sign-in is (`401 insufficient_user_authentication`, RFC 9470 §3).
- * - A token bound to a key (`cnf.jkt`) is refused as a bearer token (RFC 9449 §7.2).
+ * - A token bound to a key (`cnf.jkt`) needs the `DPoP` scheme and a proof that holds, checked as Clavia checks its
+ *   own (the API's configured URL as `htu`, never `Host`; `ath`; the key's thumbprint; its `jti` once, in the
+ *   {@see ReplayCache}). Bound, it is refused as `Bearer`; unbound, it is refused as `DPoP` (RFC 9449 §7.2).
  *
  * Every refusal is a {@see TokenRefused} that renders its own response. No token is logged.
  *
@@ -62,6 +72,7 @@ use const PHP_URL_QUERY;
  *     $discovery,
  *     audience: 'https://reports.example.com',
  *     url: 'https://reports.example.com',
+ *     replayCache: new RedisReplayCache($redis),
  *     introspection: Introspection::asClient('reports-api', $secret),
  * );
  * $token = $verifier->verify($request, Requirements::scopes('read:reports'));
@@ -72,8 +83,8 @@ final class Verifier
     public const int DEFAULT_LEEWAY = 30;
     public const int MOST_LEEWAY = 120;
 
-    /** RFC 6750 §2.1's `b64token`. */
-    private const string BEARER = '/^Bearer +([A-Za-z0-9\-._~+\/]+=*) *$/i';
+    /** A scheme, then RFC 6750 §2.1's `b64token`. */
+    private const string CREDENTIALS = '/^(Bearer|DPoP) +([A-Za-z0-9\-._~+\/]+=*) *$/i';
 
     private const string INTROSPECTION = 'introspection_endpoint';
 
@@ -95,9 +106,14 @@ final class Verifier
 
     private readonly string $metadataUrl;
 
+    /** The API's origin, from its configured URL: what a DPoP proof's `htu` names, with the request's path. */
+    private readonly string $origin;
+
     /**
      * @param string $audience the API's identifier at the issuer: a token whose `aud` does not name it is refused
-     * @param string $url the API's public URL, as its callers reach it: where its metadata is (RFC 9728)
+     * @param string $url the API's public URL, as its callers reach it: where its metadata is (RFC 9728), and the
+     *        origin a DPoP proof's `htu` must name, whatever the request's `Host` says
+     * @param ReplayCache $replayCache where DPoP proofs are claimed, each once: shared by every process of the API
      * @param int $leeway seconds of clock difference accepted on `exp` and `nbf`
      * @throws InvalidArgumentException when the audience is empty, the URL is not one the issuer's environment
      *         allows (https, or http to this machine in development) or carries a query, or the leeway is not
@@ -107,6 +123,7 @@ final class Verifier
         private readonly Discovery $discovery,
         private readonly string $audience,
         string $url,
+        private readonly ReplayCache $replayCache,
         private readonly ?Introspection $introspection = null,
         private readonly int $leeway = self::DEFAULT_LEEWAY,
     ) {
@@ -126,6 +143,7 @@ final class Verifier
         if ($leeway < 0 || $leeway > self::MOST_LEEWAY) {
             throw new InvalidArgumentException('The leeway is a number of seconds, from 0 to 120.');
         }
+        $this->origin = (string) self::origin($url);
         $this->resource = self::resourceIdentifier($audience, $url);
         $this->metadataUrl = self::wellKnown($this->resource);
     }
@@ -138,7 +156,8 @@ final class Verifier
     public function verify(ServerRequestInterface $request, ?Requirements $requirements = null): AccessToken
     {
         $requirements ??= Requirements::none();
-        $token = $this->credentials($request);
+        [$dpop, $token] = $this->credentials($request);
+        $scheme = $dpop ? ChallengeScheme::DPoP : ChallengeScheme::Bearer;
 
         try {
             $jwt = substr_count($token, '.') === 2;
@@ -149,15 +168,23 @@ final class Verifier
                 $checked = $jwt ? $this->verifyJwt($token) : null;
             }
         } catch (IssuerUnavailable $error) {
-            throw new TokenRefused(TokenRefusal::Unavailable, $this->metadataUrl, previous: $error);
+            throw $this->refused(TokenRefusal::Unavailable, $scheme, previous: $error);
         }
-        // A token bound to a key is never accepted as a bearer token (RFC 9449 §7.2).
-        if ($checked === null || $checked->jkt !== null) {
-            throw new TokenRefused(TokenRefusal::InvalidToken, $this->metadataUrl);
+        if ($checked === null) {
+            throw $this->refused(TokenRefusal::InvalidToken, $scheme);
+        }
+
+        // The binding (RFC 9449 §7.2): a bound token needs its proof, and an unbound one is never sent as DPoP.
+        // Either way the client is told to use DPoP.
+        if ($dpop !== ($checked->jkt !== null)) {
+            throw $this->refused(TokenRefusal::InvalidToken, ChallengeScheme::DPoP);
+        }
+        if ($checked->jkt !== null && !$this->proofHolds($request, $token, $checked->jkt)) {
+            throw $this->refused(TokenRefusal::InvalidDpopProof, ChallengeScheme::DPoP);
         }
 
         if (array_diff($requirements->scopes, $checked->scopes) !== []) {
-            throw new TokenRefused(TokenRefusal::InsufficientScope, $this->metadataUrl, $requirements->scopes);
+            throw $this->refused(TokenRefusal::InsufficientScope, $scheme, $requirements->scopes);
         }
         $acrFallsShort = $requirements->acr !== []
             && ($checked->acr === null || !in_array($checked->acr, $requirements->acr, true));
@@ -165,9 +192,9 @@ final class Verifier
             && ($checked->authTime === null
                 || $checked->authTime + $requirements->maxAge < $this->discovery->http()->now());
         if ($acrFallsShort || $tooOld) {
-            throw new TokenRefused(
+            throw $this->refused(
                 TokenRefusal::InsufficientUserAuthentication,
-                $this->metadataUrl,
+                $scheme,
                 acrValues: $requirements->acr,
                 maxAge: $requirements->maxAge,
             );
@@ -196,23 +223,82 @@ final class Verifier
         return $this->discovery->issuer()->url;
     }
 
-    /** The token in the `Authorization` header (RFC 6750 §2.1), the only place one is read. */
-    private function credentials(ServerRequestInterface $request): string
+    /**
+     * The scheme (DPoP or not) and the token in the `Authorization` header (RFC 6750 §2.1), the only place one is
+     * read.
+     *
+     * @return array{bool, string}
+     */
+    private function credentials(ServerRequestInterface $request): array
     {
         $values = $request->getHeader('Authorization');
         if ($values === []) {
-            throw new TokenRefused(TokenRefusal::Missing, $this->metadataUrl);
+            throw $this->refused(TokenRefusal::Missing, ChallengeScheme::Both);
         }
-        if (count($values) === 1 && preg_match(self::BEARER, $values[0], $match) === 1) {
-            return $match[1];
+        if (count($values) === 1 && preg_match(self::CREDENTIALS, $values[0], $match) === 1) {
+            return [strtolower($match[1]) === 'dpop', $match[2]];
         }
-        $otherScheme = count($values) === 1
-            && preg_match('/^bearer(?: |$)/', strtolower($values[0])) !== 1;
-        // Another scheme (DPoP among them, until the SDK checks its proofs) is no credentials it reads: a bare
-        // challenge. A Bearer header it cannot read, or more than one header, is a bad request.
-        throw new TokenRefused(
-            $otherScheme ? TokenRefusal::Missing : TokenRefusal::InvalidRequest,
+        if (count($values) === 1 && preg_match('/^(bearer|dpop)(?: |$)/', strtolower($values[0]), $scheme) === 1) {
+            // A scheme the API reads, with a token it cannot: a bad request, challenged in that scheme.
+            throw $this->refused(
+                TokenRefusal::InvalidRequest,
+                $scheme[1] === 'dpop' ? ChallengeScheme::DPoP : ChallengeScheme::Bearer,
+            );
+        }
+        // Another scheme is no credentials the API reads: a bare challenge. More than one header is a bad request.
+        throw $this->refused(
+            count($values) === 1 ? TokenRefusal::Missing : TokenRefusal::InvalidRequest,
+            ChallengeScheme::Both,
+        );
+    }
+
+    /**
+     * Whether the request's one `DPoP` header holds a proof for this request, by the key the token is bound to.
+     * The URL it must name is the API's configured origin and the request's path, never the request's `Host`.
+     */
+    private function proofHolds(ServerRequestInterface $request, string $token, string $jkt): bool
+    {
+        $proofs = $request->getHeader('DPoP');
+        if (count($proofs) !== 1 || $proofs[0] === '' || str_contains($proofs[0], ',')) {
+            return false;
+        }
+        try {
+            return DpopProof::holds(
+                trim($proofs[0]),
+                $request->getMethod(),
+                $this->origin . Url::path($request->getUri()->getPath()),
+                $token,
+                $jkt,
+                $this->discovery->http()->now(),
+                $this->replayCache,
+            );
+        } catch (RuntimeException $error) {
+            // The replay cache cannot say whether the proof is new: refused, never let through.
+            throw $this->refused(TokenRefusal::Unavailable, ChallengeScheme::DPoP, previous: $error);
+        }
+    }
+
+    /**
+     * @param list<string> $scopes
+     * @param list<string> $acrValues
+     */
+    private function refused(
+        TokenRefusal $reason,
+        ChallengeScheme $scheme,
+        array $scopes = [],
+        array $acrValues = [],
+        ?int $maxAge = null,
+        ?Throwable $previous = null,
+    ): TokenRefused {
+        return new TokenRefused(
+            $reason,
+            $scheme,
             $this->metadataUrl,
+            $scopes,
+            $acrValues,
+            $maxAge,
+            DpopProof::ALGORITHMS,
+            $previous,
         );
     }
 

@@ -19,6 +19,7 @@ use Clavia\Sdk\Api\TokenRefused;
 use Clavia\Sdk\Api\Verifier;
 use Clavia\Sdk\ClientAuthentication;
 use Clavia\Sdk\Discovery;
+use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\Issuer;
 use Clavia\Sdk\Test\Unit\Fake\ArrayCache;
 use Clavia\Sdk\Test\Unit\Fake\FakeClock;
@@ -348,6 +349,7 @@ final class IntrospectionTest extends TestCase
             ),
             $audience,
             $audience,
+            InMemoryReplayCache::forDevelopment($this->clock),
             $introspection ?? Introspection::asClient('reports-api', self::SECRET),
         );
     }

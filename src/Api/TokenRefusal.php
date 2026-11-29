@@ -35,6 +35,8 @@ enum TokenRefusal: string
      * the wrong scheme.
      */
     case InvalidToken = 'invalid_token';
+    /** A DPoP proof missing, malformed, replayed, or not for this request or this token's key (RFC 9449 §7.1). */
+    case InvalidDpopProof = 'invalid_dpop_proof';
     /** The token lacks a scope the route requires. */
     case InsufficientScope = 'insufficient_scope';
     /** The person signed in at a lower level than the route requires, or too long ago (RFC 9470 §3). */
@@ -47,6 +49,7 @@ enum TokenRefusal: string
         return match ($this) {
             self::Missing,
             self::InvalidToken,
+            self::InvalidDpopProof,
             self::InsufficientUserAuthentication => StatusCodeInterface::STATUS_UNAUTHORIZED,
             self::InvalidRequest => StatusCodeInterface::STATUS_BAD_REQUEST,
             self::InsufficientScope => StatusCodeInterface::STATUS_FORBIDDEN,
