@@ -116,6 +116,75 @@ and a recent sign-in don't apply to it, and its scopes still do. Outside the mid
 [`examples/api`](examples/api) is a whole API on it in one file, which the end-to-end tests drive against Clavia's
 stack.
 
+## Signing people in
+
+`Clavia\Sdk\Application` signs people in to a server-rendered application: the authorization code flow with PKCE,
+pushed authorization requests when the issuer offers them, the session kept on the server with its refresh
+serialised across processes, sign-out at Clavia, back-channel logout and step-up. The browser holds only a random
+handle in a cookie; the tokens never reach it.
+
+> Not in 0.1.0: it comes with the next release. Until then, require `dev-main`.
+
+```php
+use Clavia\Sdk\Application\Authentication;
+use Clavia\Sdk\Application\CurrentSession;
+use Clavia\Sdk\Application\RequireSession;
+use Clavia\Sdk\Application\Routes;
+use Clavia\Sdk\Application\Settings;
+use Clavia\Sdk\Application\StepUpRequired;
+use Clavia\Sdk\Discovery;
+use Clavia\Sdk\Redis\RedisAttemptStore;
+use Clavia\Sdk\Redis\RedisReplayCache;
+use Clavia\Sdk\Redis\RedisSessionStore;
+
+// CLAVIA_ISSUER, CLAVIA_CLIENT_ID, CLAVIA_CLIENT_SECRET, CLAVIA_APP_URL (the application's origin) and
+// CLAVIA_SESSION_KEY (SessionKeys::generate(); several, separated by commas, rotate them)
+$settings = Settings::fromEnvironment()->withAudience('https://reports.example.com');
+$discovery = new Discovery($settings->issuer, $httpClient, $psr17Factory, $psr17Factory, cache: $cache);
+
+$authentication = new Authentication(
+    $settings,
+    $discovery,
+    new RedisSessionStore($redis),     // sessions, shared by every process
+    new RedisAttemptStore($redis),     // sign-ins under way
+    new RedisReplayCache($redis),      // each back-channel logout token accepted once
+    $psr17Factory,
+    $psr17Factory,
+);
+
+// /auth/sign-in, /auth/callback, POST /auth/sign-out, /auth/backchannel-logout: a PSR-15 handler
+$routes = new Routes($authentication);
+
+// in a handler
+$session = $authentication->session($request);           // ?CurrentSession: $session->person->sub, ->name, ->email
+$token = $authentication->accessToken($request);          // ?string, refreshed first when it is due
+
+// calling an API with the session's token: Bearer, or DPoP with a proof (Settings::withDpop())
+try {
+    $response = $authentication->send(
+        $request,
+        $psr17Factory->createRequest('GET', 'https://reports.example.com/exports'),
+    );
+} catch (StepUpRequired $stepUp) {
+    // the API asks for a stronger sign-in (RFC 9470): send the person to sign in again at that level
+    $location = $stepUp->signInPath('/exports', $settings->base);
+}
+
+// a route only for someone signed in; anyone else is sent to sign in, and back
+$requireSession = new RequireSession($authentication, $psr17Factory);
+$session = $request->getAttribute(RequireSession::ATTRIBUTE);   // CurrentSession, behind it
+```
+
+Sign-out is a form, never a link: `<form method="post" action="/auth/sign-out"><button>Sign out</button></form>`. A
+request from another origin is refused; the session ends here first, then its refresh token is revoked, and the
+browser goes to Clavia to end the session there too. Register `{appUrl}/auth/callback` as the client's redirect URI,
+`{appUrl}/` as its post-logout redirect URI, and `https://{host}/auth/backchannel-logout` as its back-channel logout
+URI. The Redis stores need `ext-redis` and Redis 7.0 or later; an application's own stores pass
+`Clavia\Sdk\Testing\SessionStoreContract` and `AttemptStoreContract`.
+
+[`examples/app`](examples/app) is a whole application on it in one file, which the end-to-end tests drive against
+Clavia's stack: [its README](examples/app/README.md#run-it) has the steps that get it running against a Clavia.
+
 ## The other SDKs
 
 [`@clavia-auth/core`](https://github.com/clavia-auth/clavia-js-core),
