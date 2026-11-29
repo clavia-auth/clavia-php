@@ -14,7 +14,7 @@
     "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-idtoken-sig-none[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "SKIPPED",
     "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-idtoken-sig-rs256[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "PASSED",
     "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-invalid-aud[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "PASSED",
-    "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-invalid-iss[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "PASSED",
+    "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-invalid-iss[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "FAILED",
     "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-invalid-sig-rs256[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "PASSED",
     "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-kid-absent-multiple-jwks[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "PASSED",
     "oidcc-client-basic-certification-test-plan[client_registration=static_client][request_type=plain_http_request] / oidcc-client-test-kid-absent-single-jwks[client_auth_type=client_secret_basic][response_mode=default][response_type=code]": "WAITING",
@@ -27,7 +27,7 @@
     "oidcc-client-config-certification-test-plan[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-discovery-issuer-mismatch[response_type=code]": "PASSED",
     "oidcc-client-config-certification-test-plan[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-discovery-jwks-uri-keys[response_type=code]": {
         "result": "FAILED",
-        "reason": "Illegal test state change: FINISHED -> RUNNING"
+        "reason": "A reason the suite never gives"
     },
     "oidcc-client-config-certification-test-plan[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-discovery-openid-config[response_type=code]": "PASSED",
     "oidcc-client-config-certification-test-plan[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-idtoken-sig-none[response_type=code]": "SKIPPED",
