@@ -23,6 +23,10 @@
         <testsuite name="Redis">
             <directory>test/Redis</directory>
         </testsuite>
+        <!-- Against Clavia's end-to-end stack: composer test-e2e, run by the End to end workflow (test/E2e/README.md). -->
+        <testsuite name="E2e">
+            <directory>test/E2e</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>

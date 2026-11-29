@@ -68,6 +68,11 @@
     "config": {
         "sort-packages": true
     },
+    "extra": {
+        "clavia": {
+            "release": "0.6.1"
+        }
+    },
     "scripts": {
         "check": [
             "@cs-check",
@@ -78,10 +83,12 @@
         "cs-fix": "phpcbf",
         "static-analysis": "psalm --no-progress",
         "test": "phpunit --colors=always",
-        "test-redis": "phpunit --colors=always --testsuite Redis"
+        "test-redis": "phpunit --colors=always --testsuite Redis",
+        "test-e2e": "phpunit --colors=always --testsuite E2e"
     },
     "scripts-descriptions": {
         "check": "Everything a change must pass: coding standard, static analysis, tests.",
-        "test-redis": "The Redis adapters against a real Redis at CLAVIA_TEST_REDIS (host:port)."
+        "test-redis": "The Redis adapters against a real Redis at CLAVIA_TEST_REDIS (host:port).",
+        "test-e2e": "The example API against Clavia's end-to-end stack (test/E2e/README.md)."
     }
 }
