@@ -24,11 +24,14 @@ use Throwable;
  *
  * ```php
  * try {
- *     $document = $discovery->document();
+ *     $token = $verifier->verify($request, Requirements::scopes('read:reports'));
  * } catch (ClaviaError $error) {
- *     $logger->error('Clavia refused: {kind}', ['kind' => $error->kind()->value]);
+ *     $logger->notice('Clavia refused: {kind}', ['kind' => $error->kind()->value]);
  *     return match ($error->kind()) {
  *         ErrorKind::IssuerUnavailable => $responses->createResponse(StatusCodeInterface::STATUS_SERVICE_UNAVAILABLE),
+ *         ErrorKind::TokenRefused => $error instanceof TokenRefused
+ *             ? $error->response($responses, $streams)
+ *             : throw $error,
  *     };
  * }
  * ```

@@ -17,6 +17,7 @@ use Clavia\Sdk\Internal\SystemClock;
 use Psr\Clock\ClockInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
+use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Psr\SimpleCache\CacheInterface;
@@ -44,7 +45,8 @@ use function strlen;
  * $discovery = new Discovery(
  *     Issuer::fromEnvironment(),
  *     $psr18Client,
- *     $psr17Factory,
+ *     $psr17Factory,                       // requests
+ *     $psr17Factory,                       // streams
  *     cache: $psr16Cache,
  *     logger: $logger,
  * );
@@ -70,6 +72,7 @@ final class Discovery
         Issuer $issuer,
         ClientInterface $client,
         RequestFactoryInterface $requests,
+        StreamFactoryInterface $streams,
         ?CacheInterface $cache = null,
         ?ClockInterface $clock = null,
         ?LoggerInterface $logger = null,
@@ -79,6 +82,7 @@ final class Discovery
             $issuer,
             $client,
             $requests,
+            $streams,
             $cache ?? new InMemoryCache($clock),
             $clock,
             $logger ?? new NullLogger(),
@@ -129,6 +133,17 @@ final class Discovery
         }
 
         return $document;
+    }
+
+    /**
+     * What every call to the issuer goes through, for the SDK's other parts (introspection, the token endpoint).
+     *
+     * @internal
+     * @psalm-internal Clavia\Sdk
+     */
+    public function http(): IssuerHttp
+    {
+        return $this->http;
     }
 
     /** The issuer's keys, fetched from the document's `jwks_uri` through the same client, cache and clock. */

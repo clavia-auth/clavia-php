@@ -303,6 +303,7 @@ final class KeySetTest extends TestCase
             Issuer::fromUrl(self::ISSUER),
             $this->http,
             new Psr17Factory(),
+            new Psr17Factory(),
             $cache,
             $this->clock,
             $this->logger,

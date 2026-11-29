@@ -317,7 +317,8 @@ final class DiscoveryTest extends TestCase
             $this->http->json(['issuer' => 'http://localhost:8080', 'jwks_uri' => 'http://localhost:8080/jwks']),
         );
 
-        $discovery = new Discovery($issuer, $this->http, new Psr17Factory(), clock: $this->clock);
+        $factory = new Psr17Factory();
+        $discovery = new Discovery($issuer, $this->http, $factory, $factory, clock: $this->clock);
 
         self::assertSame('http://localhost:8080/jwks', $discovery->document()->jwksUri);
     }
@@ -352,6 +353,7 @@ final class DiscoveryTest extends TestCase
         return new Discovery(
             Issuer::fromUrl(self::ISSUER),
             $this->http,
+            new Psr17Factory(),
             new Psr17Factory(),
             $cache,
             $this->clock,
