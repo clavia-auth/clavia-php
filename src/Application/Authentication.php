@@ -156,9 +156,6 @@ final class Authentication
     private const string TOKEN = 'token_endpoint';
     private const string USERINFO = 'userinfo_endpoint';
 
-    /** A logout token's `jti` is remembered longer than the token can be accepted, so a replay is always caught. */
-    private const int LOGOUT_REPLAY_TTL = 2 * self::LOGOUT_TOKEN_WINDOW;
-
     /** The parameters of an authorization response that may appear once only (RFC 6749 §3.1). */
     private const array SINGLE = ['iss', 'state', 'code', 'error'];
 
@@ -947,9 +944,13 @@ final class Authentication
         if (!is_string($jti) || $jti === '') {
             return 'jti';
         }
-        // Each token once, claimed after every other check, so a forged token spends nothing.
+        // Each token once, claimed after every other check, so a forged token spends nothing. Remembered for as long
+        // as it could still be accepted, counted from its own iat (until LOGOUT_TOKEN_WINDOW past it, which may be
+        // ahead of now), with the leeway again for processes whose clocks differ, and a second for a cache that
+        // counts whole seconds: a token dated ahead is never accepted again the moment its claim expires.
         $seen = Base64Url::encode(hash('sha256', $document->issuer . ' ' . $jti, true));
-        if (!$this->replays->claim('logout:' . $seen, self::LOGOUT_REPLAY_TTL)) {
+        $ttl = max(1, $iat + self::LOGOUT_TOKEN_WINDOW - $now) + self::LEEWAY + 1;
+        if (!$this->replays->claim('logout:' . $seen, $ttl)) {
             return 'replayed';
         }
 

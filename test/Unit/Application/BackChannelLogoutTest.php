@@ -159,6 +159,14 @@ final class BackChannelLogoutTest extends TestCase
         return $reason;
     }
 
+    /** The reason \$response's refusal was logged with. */
+    private function loggedReasonOf(ResponseInterface $response): mixed
+    {
+        self::assertSame(StatusCodeInterface::STATUS_BAD_REQUEST, $response->getStatusCode());
+
+        return $this->loggedReason();
+    }
+
     // The sessions it ends.
 
     public function testItEndsEverySessionOfTheTokensSidAndAnswers200NotToBeCached(): void
@@ -326,12 +334,36 @@ final class BackChannelLogoutTest extends TestCase
         self::assertSame('replayed', $this->loggedReason());
     }
 
-    public function testTheSameJtiIsRefusedForAsLongAsATokenCouldBeAccepted(): void
+    public function testATokenDatedNowIsRefusedAgainUntilItsWindowEnds(): void
     {
-        self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout(['jti' => 'the-same'])->getStatusCode());
-        $this->clock->advance(599);
+        $claims = ['jti' => 'the-same', 'iat' => $this->clock->now()->getTimestamp(), 'exp' => null];
+        self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout($claims)->getStatusCode());
 
-        $this->assertInvalidRequest($this->logout(['jti' => 'the-same', 'iat' => $this->clock->now()->getTimestamp()]));
+        $this->clock->advance(300);
+        $this->assertInvalidRequest($this->logout($claims));
+        self::assertSame('replayed', $this->loggedReason());
+        $this->clock->advance(1);
+        self::assertSame('iat', $this->loggedReasonOf($this->logout($claims)));
+    }
+
+    public function testATokenIsRememberedForAsLongAsItCouldBeAccepted(): void
+    {
+        // Dated as far ahead as is accepted, and used at once: it stays acceptable until its iat is five minutes
+        // past, ten minutes from now, and every replay until then is refused.
+        $start = $this->clock->now()->getTimestamp();
+        $claims = ['jti' => 'ahead', 'iat' => $start + 300, 'exp' => null];
+        self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout($claims)->getStatusCode());
+
+        for ($second = 1; $second <= 600; ++$second) {
+            $this->clock->advance(1);
+            self::assertSame(
+                StatusCodeInterface::STATUS_BAD_REQUEST,
+                $this->logout($claims)->getStatusCode(),
+                'replayed ' . $second . ' s later',
+            );
+        }
+        $this->clock->advance(1);
+        self::assertSame('iat', $this->loggedReasonOf($this->logout($claims)));
     }
 
     public function testATokenRefusedForAnotherReasonDoesNotSpendItsJti(): void
