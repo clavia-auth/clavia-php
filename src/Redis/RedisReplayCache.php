@@ -58,6 +58,10 @@ final readonly class RedisReplayCache implements ReplayCache
             // A client left in MULTI or pipeline mode answers with itself: nothing was claimed.
             throw new RuntimeException('The replay cache\'s Redis client is in a transaction or a pipeline.');
         }
+        if ($set !== true && !$this->redis->isConnected()) {
+            // A closed client answers false without a word: that is no answer, not a value already seen.
+            throw new RuntimeException('The replay cache could not be reached.');
+        }
 
         return $set === true;
     }
