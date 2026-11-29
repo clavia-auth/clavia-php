@@ -1,0 +1,347 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk\Api;
+
+use Clavia\Sdk\ClientAuthentication;
+use Clavia\Sdk\Discovery;
+use Clavia\Sdk\Internal\Jws;
+use Clavia\Sdk\IssuerProblem;
+use Clavia\Sdk\IssuerUnavailable;
+use InvalidArgumentException;
+use Psr\Http\Message\ServerRequestInterface;
+
+use function array_diff;
+use function base64_encode;
+use function count;
+use function hash;
+use function in_array;
+use function is_array;
+use function is_int;
+use function is_string;
+use function min;
+use function parse_url;
+use function preg_match;
+use function rtrim;
+use function strtolower;
+use function substr_count;
+use function urlencode;
+
+use const PHP_URL_PATH;
+use const PHP_URL_QUERY;
+
+/**
+ * Checks the access tokens an API is sent (clavia's `docs/design/sdks.md` §2 _Token checks (API)_ and §5.6), as
+ * `@clavia-auth/core/api` does:
+ *
+ * - Credentials come from the `Authorization` header only, as `Bearer` (RFC 6750 §2.1): never the query, never the
+ *   body. No header, or another scheme, is a bare challenge.
+ * - A JWT (RFC 9068) is verified here: `typ` `at+jwt`; the issuer's key by `kid`, with the key's own algorithm,
+ *   never the header's (`none` never passes); `iss` exactly the issuer; `aud` this API's audience; `exp` (and `nbf`)
+ *   with the leeway, 30 seconds by default, 0 to 120.
+ * - Any other token, or every token with {@see Introspection::forEveryToken()}, is asked of the introspection
+ *   endpoint (RFC 7662): it must be `active`, then holds to the same `iss`, `aud` and `exp` checks.
+ * - The audience is checked before any scope. Then the route's scopes (`403 insufficient_scope`), then its level
+ *   and how recent the sign-in is (`401 insufficient_user_authentication`, RFC 9470 §3).
+ * - A token bound to a key (`cnf.jkt`) is refused as a bearer token (RFC 9449 §7.2).
+ *
+ * Every refusal is a {@see TokenRefused} that renders its own response. No token is logged.
+ *
+ * Example:
+ *
+ * ```php
+ * $verifier = new Verifier(
+ *     $discovery,
+ *     audience: 'https://reports.example.com',
+ *     url: 'https://reports.example.com',
+ *     introspection: Introspection::asClient('reports-api', $secret),
+ * );
+ * $token = $verifier->verify($request, Requirements::scopes('read:reports'));
+ * ```
+ */
+final class Verifier
+{
+    public const int DEFAULT_LEEWAY = 30;
+    public const int MOST_LEEWAY = 120;
+
+    /** RFC 6750 §2.1's `b64token`. */
+    private const string BEARER = '/^Bearer +([A-Za-z0-9\-._~+\/]+=*) *$/i';
+
+    private const string INTROSPECTION = 'introspection_endpoint';
+
+    /** What may be quoted in a challenge (RFC 9110 §5.6.4): printable ASCII but a space, a quote or a backslash. */
+    private const string QUOTABLE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/';
+
+    private readonly string $resource;
+
+    private readonly string $metadataUrl;
+
+    /**
+     * @param string $audience the API's identifier at the issuer: a token whose `aud` does not name it is refused
+     * @param string $url the API's public URL, as its callers reach it: where its metadata is (RFC 9728)
+     * @param int $leeway seconds of clock difference accepted on `exp` and `nbf`
+     * @throws InvalidArgumentException when the audience is empty, the URL is not one the issuer's environment
+     *         allows (https, or http to this machine in development) or carries a query, or the leeway is not
+     *         between 0 and 120
+     */
+    public function __construct(
+        private readonly Discovery $discovery,
+        private readonly string $audience,
+        string $url,
+        private readonly ?Introspection $introspection = null,
+        private readonly int $leeway = self::DEFAULT_LEEWAY,
+    ) {
+        if ($audience === '') {
+            throw new InvalidArgumentException('The audience is required.');
+        }
+        if (
+            !$discovery->issuer()->permits($url)
+            || parse_url($url, PHP_URL_QUERY) !== null
+            || preg_match(self::QUOTABLE, $url) !== 1
+        ) {
+            throw new InvalidArgumentException(
+                'The API\'s URL must be https (plain http only to localhost, in development), with no query, '
+                . 'fragment or credentials.',
+            );
+        }
+        if ($leeway < 0 || $leeway > self::MOST_LEEWAY) {
+            throw new InvalidArgumentException('The leeway is a number of seconds, from 0 to 120.');
+        }
+        $this->resource = self::resourceIdentifier($audience, $url);
+        $this->metadataUrl = self::wellKnown($this->resource);
+    }
+
+    /**
+     * The token \$request carries, checked for this API and for what the route requires.
+     *
+     * @throws TokenRefused
+     */
+    public function verify(ServerRequestInterface $request, ?Requirements $requirements = null): AccessToken
+    {
+        $requirements ??= Requirements::none();
+        $token = $this->credentials($request);
+
+        try {
+            $jwt = substr_count($token, '.') === 2;
+            $introspection = $this->introspection;
+            if ($introspection !== null && ($introspection->always || !$jwt)) {
+                $checked = $this->introspect($token, $introspection);
+            } else {
+                $checked = $jwt ? $this->verifyJwt($token) : null;
+            }
+        } catch (IssuerUnavailable $error) {
+            throw new TokenRefused(TokenRefusal::Unavailable, $this->metadataUrl, previous: $error);
+        }
+        // A token bound to a key is never accepted as a bearer token (RFC 9449 §7.2).
+        if ($checked === null || $checked->jkt !== null) {
+            throw new TokenRefused(TokenRefusal::InvalidToken, $this->metadataUrl);
+        }
+
+        if (array_diff($requirements->scopes, $checked->scopes) !== []) {
+            throw new TokenRefused(TokenRefusal::InsufficientScope, $this->metadataUrl, $requirements->scopes);
+        }
+        $acrFallsShort = $requirements->acr !== []
+            && ($checked->acr === null || !in_array($checked->acr, $requirements->acr, true));
+        $tooOld = $requirements->maxAge !== null
+            && ($checked->authTime === null
+                || $checked->authTime + $requirements->maxAge < $this->discovery->http()->now());
+        if ($acrFallsShort || $tooOld) {
+            throw new TokenRefused(
+                TokenRefusal::InsufficientUserAuthentication,
+                $this->metadataUrl,
+                acrValues: $requirements->acr,
+                maxAge: $requirements->maxAge,
+            );
+        }
+
+        return $checked;
+    }
+
+    /**
+     * The resource's identifier (RFC 9728 §2): the audience when it is a URL on the API's origin, its URL otherwise.
+     */
+    public function resource(): string
+    {
+        return $this->resource;
+    }
+
+    /** Where the API's metadata is: `/.well-known/oauth-protected-resource` before the resource's path (§3.1). */
+    public function metadataUrl(): string
+    {
+        return $this->metadataUrl;
+    }
+
+    /** The issuer whose tokens this API accepts. */
+    public function issuer(): string
+    {
+        return $this->discovery->issuer()->url;
+    }
+
+    /** The token in the `Authorization` header (RFC 6750 §2.1), the only place one is read. */
+    private function credentials(ServerRequestInterface $request): string
+    {
+        $values = $request->getHeader('Authorization');
+        if ($values === []) {
+            throw new TokenRefused(TokenRefusal::Missing, $this->metadataUrl);
+        }
+        if (count($values) === 1 && preg_match(self::BEARER, $values[0], $match) === 1) {
+            return $match[1];
+        }
+        $otherScheme = count($values) === 1
+            && preg_match('/^bearer(?: |$)/', strtolower($values[0])) !== 1;
+        // Another scheme (DPoP among them, until the SDK checks its proofs) is no credentials it reads: a bare
+        // challenge. A Bearer header it cannot read, or more than one header, is a bad request.
+        throw new TokenRefused(
+            $otherScheme ? TokenRefusal::Missing : TokenRefusal::InvalidRequest,
+            $this->metadataUrl,
+        );
+    }
+
+    /** @throws IssuerUnavailable */
+    private function verifyJwt(string $token): ?AccessToken
+    {
+        $verified = Jws::verified($token, $this->discovery->keys(), ['at+jwt']);
+        if ($verified === null) {
+            return null;
+        }
+        [, $claims] = $verified;
+        /** @var mixed $exp */
+        $exp = $claims['exp'] ?? null;
+        if (
+            ($claims['iss'] ?? null) !== $this->discovery->issuer()->url
+            || !$this->forThisApi($claims['aud'] ?? null)
+            || !is_int($exp)
+            || !$this->current($exp, $claims['nbf'] ?? null)
+            || !is_string($claims['sub'] ?? null)
+            || !is_string($claims['client_id'] ?? null)
+        ) {
+            return null;
+        }
+
+        return AccessToken::fromClaims($claims, CheckedBy::Jwt);
+    }
+
+    /** @throws IssuerUnavailable */
+    private function introspect(string $token, Introspection $introspection): ?AccessToken
+    {
+        $http = $this->discovery->http();
+        $now = $http->now();
+        $cacheKey = 'introspection.' . hash('sha256', $token);
+        if ($introspection->cacheFor > 0) {
+            /** @var mixed $kept */
+            $kept = $http->cached($cacheKey);
+            if (is_array($kept) && is_int($kept['until'] ?? null) && $now < $kept['until']) {
+                /** @var mixed $claims */
+                $claims = $kept['claims'] ?? null;
+                if (is_array($claims)) {
+                    /** @var array<string, mixed> $claims */
+                    return AccessToken::fromClaims($claims, CheckedBy::Introspection);
+                }
+            }
+        }
+
+        $endpoint = $this->discovery->document()->endpoint(self::INTROSPECTION);
+        if ($endpoint === null) {
+            throw $http->failed(new IssuerUnavailable(self::INTROSPECTION, IssuerProblem::Malformed));
+        }
+        $form = ['token' => $token, 'token_type_hint' => 'access_token'];
+        $headers = [];
+        if ($introspection->authentication === ClientAuthentication::ClientSecretPost) {
+            $form += ['client_id' => $introspection->clientId, 'client_secret' => $introspection->secret()];
+        } else {
+            // RFC 6749 §2.3.1: each part form-encoded before it is joined and encoded in base64.
+            $headers['Authorization'] = 'Basic '
+                . base64_encode(urlencode($introspection->clientId) . ':' . urlencode($introspection->secret()));
+        }
+        [$answer] = $http->postForm(self::INTROSPECTION, $endpoint, $form, $headers);
+
+        $exp = $answer['exp'] ?? null;
+        if (
+            ($answer['active'] ?? null) !== true
+            || (isset($answer['iss']) && $answer['iss'] !== $this->discovery->issuer()->url)
+            || !$this->forThisApi($answer['aud'] ?? null)
+            || ($exp !== null && (!is_int($exp) || !$this->current($exp, $answer['nbf'] ?? null)))
+        ) {
+            return null;
+        }
+        if ($introspection->cacheFor > 0) {
+            $until = is_int($exp) ? min($now + $introspection->cacheFor, $exp) : $now + $introspection->cacheFor;
+            if ($until > $now) {
+                $http->cache($cacheKey, ['until' => $until, 'claims' => $answer], $until - $now);
+            }
+        }
+
+        return AccessToken::fromClaims($answer, CheckedBy::Introspection);
+    }
+
+    /** Whether `aud`, a string or a list of them, names this API (RFC 7519 §4.1.3). */
+    private function forThisApi(mixed $aud): bool
+    {
+        return $aud === $this->audience || (is_array($aud) && in_array($this->audience, $aud, true));
+    }
+
+    /** Whether a token expiring at \$exp, and valid from \$nbf when given, is valid now, with the leeway. */
+    private function current(int $exp, mixed $nbf): bool
+    {
+        $now = $this->discovery->http()->now();
+        if ($now >= $exp + $this->leeway) {
+            return false;
+        }
+
+        return $nbf === null || (is_int($nbf) && $nbf - $this->leeway <= $now);
+    }
+
+    /**
+     * The audience when it is a URL on the API's own origin, with no query or fragment, as Clavia's API identifiers
+     * usually are; the API's URL otherwise. Either is quoted in every challenge, so neither holds a quote.
+     */
+    private static function resourceIdentifier(string $audience, string $url): string
+    {
+        $parts = parse_url($audience);
+        if (
+            is_array($parts)
+            && !isset($parts['query'])
+            && !isset($parts['fragment'])
+            && preg_match(self::QUOTABLE, $audience) === 1
+            && self::origin($audience) !== null
+            && self::origin($audience) === self::origin($url)
+        ) {
+            return $audience;
+        }
+
+        return $url;
+    }
+
+    /** `/.well-known/oauth-protected-resource` between the resource's origin and its path (RFC 9728 §3.1). */
+    private static function wellKnown(string $resource): string
+    {
+        $path = rtrim((string) parse_url($resource, PHP_URL_PATH), '/');
+
+        return (self::origin($resource) ?? '') . '/.well-known/oauth-protected-resource' . $path;
+    }
+
+    /** `scheme://host[:port]`, lower case, without a default port; null for anything but an http(s) URL. */
+    private static function origin(string $url): ?string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
+            return null;
+        }
+        $scheme = strtolower($parts['scheme']);
+        if ($scheme !== 'https' && $scheme !== 'http') {
+            return null;
+        }
+        $port = $parts['port'] ?? null;
+        $default = $scheme === 'https' ? 443 : 80;
+
+        return $scheme . '://' . strtolower($parts['host']) . ($port === null || $port === $default ? '' : ':' . $port);
+    }
+}

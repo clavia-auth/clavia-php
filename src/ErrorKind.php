@@ -20,6 +20,7 @@ namespace Clavia\Sdk;
  * ```php
  * $status = match ($error->kind()) {
  *     ErrorKind::IssuerUnavailable => StatusCodeInterface::STATUS_SERVICE_UNAVAILABLE,
+ *     ErrorKind::TokenRefused => StatusCodeInterface::STATUS_UNAUTHORIZED, // or $error->status()
  * };
  * ```
  */
@@ -27,4 +28,7 @@ enum ErrorKind: string
 {
     /** The issuer could not be reached, or answered with something the SDK cannot use: {@see IssuerUnavailable}. */
     case IssuerUnavailable = 'IssuerUnavailable';
+
+    /** An API refused a request's credentials: {@see Api\TokenRefused}. */
+    case TokenRefused = 'TokenRefused';
 }
