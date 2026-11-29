@@ -7,8 +7,39 @@ All notable changes to this package are recorded here. It follows
 
 ### Added
 
-- The groundwork of `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). It isn't usable to sign
-  in yet; the flows arrive in the next releases.
+- `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). A person can sign in and get a session;
+  reading it (`session()`, `accessToken()`, `RequireSession`), sign-out, back-channel logout and step-up arrive in the
+  next releases.
+  - **`Authentication`**, with `beginSignIn()` and `completeSignIn()` (#19), PSR-7 in and out, as clavia's
+    `docs/design/sdks.md` §5.1 says:
+    - the sign-in makes a `state`, a `nonce` and a PKCE verifier (S256), keeps the attempt for ten minutes, sealed,
+      and binds the browser to it with `__Host-clavia_tx`. The request is pushed (RFC 9126) whenever discovery names
+      the endpoint, and the browser is sent with `client_id` and `request_uri` alone. A `return_to` that is not a
+      local path is refused with `400`;
+    - the callback compares the `state` with the cookie in constant time and takes the attempt once, before anything
+      is redeemed (`unknown_attempt`). It checks RFC 9207's `iss`, redeems the code with the verifier, and checks the
+      ID token as OpenID Connect Core §3.1.3.7 says: the issuer's key by `kid` with that key's own algorithm, typed
+      `JWT` or not at all, `iss`, `aud`, `azp`, `exp`, `iat` and the `nonce`, with 30 seconds of leeway. Userinfo's
+      `sub` must be the ID token's;
+    - an `onSignedIn` hook gives the session's `data`, or refuses (`access_denied`); a `signInFailed` hook renders
+      the page a refusal answers with, "Sign-in failed." by default;
+    - the session gets a new `Handle`, is sealed and indexed by `sid` and `sub`, and lasts the absolute lifetime
+      (until the idle lifetime arrives); `__Host-clavia_session` is set and the browser sent `303` to its return
+      path. The attempt cookie is deleted whatever happens.
+
+    The cookies are `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`; over `http://localhost` in
+    development, the same without the prefix and `Secure`.
+  - **`Settings`**, checked at start: the issuer, the client and its secret (`client_secret_basic` by default, or
+    `client_secret_post`), `appUrl` (an https origin; plain http only to this machine, in development), the session
+    keys, `withScopes()` (`openid profile email` by default, `openid` always), `withAudience()`,
+    `withAbsoluteLifetime()` (7 days by default, 5 minutes to 90 days) and `withBase()` (`/auth`).
+    `Settings::fromEnvironment()` reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`, `CLAVIA_APP_URL`
+    and `CLAVIA_SESSION_KEY`.
+  - **`Routes`**, a PSR-15 handler serving `GET {base}/sign-in` and `GET {base}/callback`; any other path is a `404`,
+    another method a `405`.
+  - **`SignInRefused`**, with its `SignInRefusal` (`unknown_attempt`, `access_denied`, `provider_error`,
+    `unreachable`) and `status()`, joins the closed set as `ErrorKind::SignInRefused`. It keeps the issuer's `error`
+    code (`errorCode`), never its description; refusals are logged by reason and code.
   - **The values:**
     - `Session` (the person, their tokens, its times, and the application's own `data`, at most 4 KiB of JSON);
     - `Person` and `TokenSet` (whose tokens no `var_dump()` shows);
