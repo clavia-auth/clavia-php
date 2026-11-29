@@ -1,5 +1,7 @@
 /.claude            export-ignore
 /.github            export-ignore
+/contract           export-ignore
+/generator          export-ignore
 /test               export-ignore
 /.docheader         export-ignore
 /.gitattributes     export-ignore

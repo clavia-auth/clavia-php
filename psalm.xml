@@ -12,6 +12,7 @@
         <directory name="src"/>
         <directory name="test"/>
         <directory name="examples"/>
+        <directory name="generator"/>
         <ignoreFiles>
             <directory name="vendor"/>
         </ignoreFiles>
