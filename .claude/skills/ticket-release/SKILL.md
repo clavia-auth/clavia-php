@@ -54,7 +54,7 @@ Semantic Versioning; before 1.0, as its specification allows, a minor carries br
 - Branch `chore/release-X.Y.Z`, pull request `Release X.Y.Z` with `Part of` the issue it ships, as
   in **ticket-work**.
 
-## 4. Publish, only after the maintainer merges and says go
+## 4. Publish, only after the release pull request is merged and the maintainer says go
 
 Tagging publishes on Packagist, which reads the tag through its GitHub hook; a version installed
 from there must never change, so a tag is never moved or deleted once pushed. It waits for an

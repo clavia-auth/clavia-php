@@ -5,8 +5,10 @@ description: Answer the maintainer's review on a the Clavia PHP SDK pull request
 
 # Address a review
 
-The maintainer reviews; Claude answers every comment and makes the changes. Claude never merges,
-approves, or resolves a thread the reviewer opened: resolving is the reviewer's call.
+The maintainer reviews when they choose, before or after a merge; Claude answers every comment
+and makes the changes, and merges once the checks are green and no thread is open, unless the
+maintainer asked to wait. Claude never approves, or resolves a thread the reviewer opened:
+resolving is the reviewer's call.
 
 ## 1. Read everything
 

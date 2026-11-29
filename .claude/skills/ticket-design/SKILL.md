@@ -45,9 +45,11 @@ each with a recommendation.
 
 ## 3. Review
 
-Branch `design/<n>-<slug>`, one commit, a pull request titled `Design: <feature>` with
-`Part of #<n>` (not `Fixes`: the issue stays open until the feature ships), review requested from
-the maintainer, as in **ticket-work** steps 5–7. Answer the review with **ticket-review**.
+Branch `design/<n>-<slug>`, one commit, a pull request titled `Design: <feature>` with `Part of
+#<n>` (not `Fixes`: the issue stays open until the feature ships), review requested from the
+maintainer, as in **ticket-work** steps 5–7. Answer the review with **ticket-review**. A design's
+pull request is the maintainer's to merge: agreeing on a design is theirs, so Claude never merges
+one.
 
 ## 4. After the merge
 
