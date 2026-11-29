@@ -116,7 +116,7 @@ final class Tokens
 
     /**
      * The claims signed by the key with the algorithm, under a header of `typ` `at+jwt` and the key's `kid`, with
-     * the header given over it.
+     * the header given over it (a null removes a member).
      *
      * @param array<string, mixed> $claims
      * @param array<string, mixed> $header
@@ -133,7 +133,10 @@ final class Tokens
         $jws = (new JWSBuilder(new AlgorithmManager([$algorithm])))
             ->create()
             ->withPayload(json_encode($claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES))
-            ->addSignature($key, $header + ['alg' => $alg, 'typ' => 'at+jwt', 'kid' => $key->get('kid')])
+            ->addSignature($key, array_filter(
+                $header + ['alg' => $alg, 'typ' => 'at+jwt', 'kid' => $key->get('kid')],
+                static fn (mixed $value): bool => $value !== null,
+            ))
             ->build();
 
         return (new CompactSerializer())->serialize($jws, 0);
