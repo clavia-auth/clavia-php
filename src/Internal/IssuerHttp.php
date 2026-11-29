@@ -21,7 +21,9 @@ use Psr\Clock\ClockInterface;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
+use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Log\LoggerInterface;
 use Psr\SimpleCache\CacheInterface;
 use Psr\SimpleCache\InvalidArgumentException;
@@ -29,6 +31,7 @@ use stdClass;
 
 use function explode;
 use function hash;
+use function http_build_query;
 use function is_array;
 use function json_decode;
 use function str_ends_with;
@@ -36,11 +39,12 @@ use function strtolower;
 use function trim;
 
 use const JSON_THROW_ON_ERROR;
+use const PHP_QUERY_RFC1738;
 
 /**
- * Every call to the issuer goes through here: to a URL the issuer permits (https), with `GET`, following no
- * redirect, and taking only a `200` with a JSON object. A failure is logged by endpoint, problem and status,
- * never by body, and raised as an {@see IssuerUnavailable}.
+ * Every call to the issuer goes through here: to a URL the issuer permits (https), with `GET` or a form `POST`,
+ * following no redirect, and taking only a `200` with a JSON object. A failure is logged by endpoint, problem and
+ * status, never by body, and raised as an {@see IssuerUnavailable}.
  *
  * It also holds what the issuer's caches share: the clock, and the PSR-16 cache with the SDK's keys in it.
  *
@@ -53,6 +57,7 @@ final readonly class IssuerHttp
         public Issuer $issuer,
         private ClientInterface $client,
         private RequestFactoryInterface $requests,
+        private StreamFactoryInterface $streams,
         private CacheInterface $cache,
         private ClockInterface $clock,
         private LoggerInterface $logger,
@@ -67,11 +72,42 @@ final readonly class IssuerHttp
      */
     public function getJson(string $endpoint, string $url): array
     {
+        $request = $this->requests->createRequest(RequestMethodInterface::METHOD_GET, $url);
+
+        return $this->send($endpoint, $url, $request);
+    }
+
+    /**
+     * The JSON object a form posted to \$url answers with, and the response it came in. The form is encoded as
+     * `application/x-www-form-urlencoded` (RFC 6749 Appendix B).
+     *
+     * @param array<string, string> $form
+     * @param array<string, string> $headers
+     * @return array{array<string, mixed>, ResponseInterface}
+     * @throws IssuerUnavailable
+     */
+    public function postForm(string $endpoint, string $url, array $form, array $headers = []): array
+    {
+        $request = $this->requests->createRequest(RequestMethodInterface::METHOD_POST, $url)
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withBody($this->streams->createStream(http_build_query($form, '', '&', PHP_QUERY_RFC1738)));
+        foreach ($headers as $name => $value) {
+            $request = $request->withHeader($name, $value);
+        }
+
+        return $this->send($endpoint, $url, $request);
+    }
+
+    /**
+     * @return array{array<string, mixed>, ResponseInterface}
+     * @throws IssuerUnavailable
+     */
+    private function send(string $endpoint, string $url, RequestInterface $request): array
+    {
         if (!$this->issuer->permits($url)) {
             throw $this->failed(new IssuerUnavailable($endpoint, IssuerProblem::InsecureUrl));
         }
-        $request = $this->requests->createRequest(RequestMethodInterface::METHOD_GET, $url)
-            ->withHeader('Accept', 'application/json');
+        $request = $request->withHeader('Accept', 'application/json');
         try {
             $response = $this->client->sendRequest($request);
         } catch (ClientExceptionInterface $cause) {

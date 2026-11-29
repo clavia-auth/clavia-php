@@ -1,0 +1,180 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk\Internal;
+
+use Clavia\Sdk\IssuerUnavailable;
+use Clavia\Sdk\KeySet;
+use Jose\Component\Core\AlgorithmManager;
+use Jose\Component\Core\JWK;
+use Jose\Component\Signature\Algorithm\EdDSA;
+use Jose\Component\Signature\Algorithm\ES256;
+use Jose\Component\Signature\Algorithm\ES384;
+use Jose\Component\Signature\Algorithm\ES512;
+use Jose\Component\Signature\Algorithm\PS256;
+use Jose\Component\Signature\Algorithm\PS384;
+use Jose\Component\Signature\Algorithm\PS512;
+use Jose\Component\Signature\Algorithm\RS256;
+use Jose\Component\Signature\Algorithm\RS384;
+use Jose\Component\Signature\Algorithm\RS512;
+use Jose\Component\Signature\Algorithm\SignatureAlgorithm;
+use Jose\Component\Signature\JWSVerifier;
+use Jose\Component\Signature\Serializer\CompactSerializer;
+use stdClass;
+use Throwable;
+
+use function array_key_exists;
+use function in_array;
+use function is_array;
+use function is_string;
+use function json_decode;
+use function str_starts_with;
+use function strtolower;
+use function substr;
+
+use const JSON_THROW_ON_ERROR;
+
+/**
+ * A compact JWS checked as every token the SDK reads is (clavia's `docs/design/sdks.md` §2 and §7): the issuer's
+ * key by `kid`, verified with **the key's own algorithm**, which the header must name; never `none`, never a shared
+ * secret, never an algorithm the header chooses. Its `typ` is one the caller expects, and it carries no `crit`
+ * parameter (RFC 7515 §4.1.11: none is understood here).
+ *
+ * It checks the signature only; the claims are the caller's to check.
+ *
+ * @internal
+ * @psalm-internal Clavia\Sdk
+ */
+final class Jws
+{
+    /** The signature algorithms a token may use: a key pair always, never `none` or a shared secret. */
+    public const array ALGORITHMS = [
+        'ES256', 'ES384', 'ES512', 'EdDSA', 'PS256', 'PS384', 'PS512', 'RS256', 'RS384', 'RS512',
+    ];
+
+    /**
+     * The token's header and claims once its signature holds, or null when it does not, or the token is not a
+     * compact JWS of one of \$types (compared without case, `application/` optional, RFC 7515 §4.1.9).
+     *
+     * @param list<string> $types
+     * @return array{array<string, mixed>, array<string, mixed>}|null
+     * @throws IssuerUnavailable when the issuer's keys cannot be read
+     */
+    public static function verified(string $token, KeySet $keys, array $types): ?array
+    {
+        // The token is the caller's: whatever the library throws reading it is a token refused, not a failure.
+        try {
+            $jws = (new CompactSerializer())->unserialize($token);
+            if ($jws->countSignatures() !== 1 || $jws->isPayloadDetached()) {
+                return null;
+            }
+            $header = $jws->getSignature(0)->getProtectedHeader();
+        } catch (Throwable) {
+            return null;
+        }
+        $alg = $header['alg'] ?? null;
+        $kid = $header['kid'] ?? null;
+        if (
+            !is_string($alg)
+            || !is_string($kid)
+            || !self::typed($header['typ'] ?? null, $types)
+            || array_key_exists('crit', $header)
+            || array_key_exists('b64', $header)
+        ) {
+            return null;
+        }
+
+        $key = $keys->key($kid);
+        if ($key === null || self::keyAlgorithm($key) !== $alg) {
+            return null;
+        }
+        $algorithm = self::algorithm($alg);
+        if ($algorithm === null) {
+            return null;
+        }
+        try {
+            if (!(new JWSVerifier(new AlgorithmManager([$algorithm])))->verifyWithKey($jws, $key, 0)) {
+                return null;
+            }
+            $payload = $jws->getPayload() ?? '';
+            $object = json_decode($payload, false, 64, JSON_THROW_ON_ERROR);
+            /** @var mixed $claims */
+            $claims = json_decode($payload, true, 64, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!$object instanceof stdClass || !is_array($claims)) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $header */
+        /** @var array<string, mixed> $claims */
+        return [$header, $claims];
+    }
+
+    /**
+     * The algorithm a key is for: its `alg`, or, without one, the only one its type allows (`ES256` for P-256,
+     * `EdDSA` for Ed25519). An RSA key without `alg` could be `RS256` or `PS256`: it is taken as `RS256`, RFC 7518's
+     * default, and nothing else. Null for any other key.
+     */
+    public static function keyAlgorithm(JWK $key): ?string
+    {
+        $alg = $key->has('alg') ? $key->get('alg') : null;
+        if ($alg !== null) {
+            return is_string($alg) && in_array($alg, self::ALGORITHMS, true) ? $alg : null;
+        }
+        /** @var mixed $crv */
+        $crv = $key->has('crv') ? $key->get('crv') : null;
+
+        return match ($key->get('kty')) {
+            'EC' => match ($crv) {
+                'P-256' => 'ES256',
+                'P-384' => 'ES384',
+                'P-521' => 'ES512',
+                default => null,
+            },
+            'OKP' => $crv === 'Ed25519' ? 'EdDSA' : null,
+            'RSA' => 'RS256',
+            default => null,
+        };
+    }
+
+    private static function algorithm(string $alg): ?SignatureAlgorithm
+    {
+        return match ($alg) {
+            'ES256' => new ES256(),
+            'ES384' => new ES384(),
+            'ES512' => new ES512(),
+            'EdDSA' => new EdDSA(),
+            'PS256' => new PS256(),
+            'PS384' => new PS384(),
+            'PS512' => new PS512(),
+            'RS256' => new RS256(),
+            'RS384' => new RS384(),
+            'RS512' => new RS512(),
+            default => null,
+        };
+    }
+
+    /** @param list<string> $types */
+    private static function typed(mixed $typ, array $types): bool
+    {
+        if (!is_string($typ)) {
+            return false;
+        }
+        $typ = strtolower($typ);
+        if (str_starts_with($typ, 'application/')) {
+            $typ = substr($typ, 12);
+        }
+
+        return in_array($typ, $types, true);
+    }
+}
