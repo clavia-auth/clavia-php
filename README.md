@@ -7,8 +7,8 @@ It speaks standards only (OpenID Connect, RFC 9068, RFC 9449, RFC 7662, RFC 9470
 from the issuer's discovery document, and holds [Clavia](https://github.com/clavia-auth/clavia)'s security rules
 on the client side.
 
-> **Not released yet.** The package, its toolchain and the issuer's discovery and keys are in place; the rest
-> arrives in the slices of
+> **Not released yet.** The package, its toolchain, the issuer's discovery and keys, and the API's token checks are
+> in place; the rest arrives in the slices of
 > [#1](https://github.com/clavia-auth/clavia-php/issues/1) (`Clavia\Sdk\Api`),
 > [#2](https://github.com/clavia-auth/clavia-php/issues/2) (`Clavia\Sdk\Application`) and
 > [#3](https://github.com/clavia-auth/clavia-php/issues/3) (`Clavia\Sdk\Management`). The design is
@@ -42,7 +42,7 @@ use Clavia\Sdk\IssuerUnavailable;
 $issuer = Issuer::fromEnvironment();                     // CLAVIA_ISSUER, https
 // $issuer = Issuer::fromUrl('http://localhost:8080', Environment::Development);
 
-$discovery = new Discovery($issuer, $httpClient, $psr17Factory, cache: $cache, clock: $clock, logger: $logger);
+$discovery = new Discovery($issuer, $httpClient, $psr17Factory, $psr17Factory, cache: $cache, logger: $logger);
 
 try {
     $document = $discovery->document();                  // kept for its max-age, at most a day
@@ -55,6 +55,49 @@ try {
 The document's `issuer` must equal the configured one exactly. An unknown `kid` fetches the keys again at most once
 a minute. Every error the SDK raises on purpose implements `Clavia\Sdk\ClaviaError`, whose `kind()` is one case of
 `Clavia\Sdk\ErrorKind`.
+
+## An API
+
+`Clavia\Sdk\Api\RequireAccessToken` is a PSR-15 middleware that lets a request through only with an access token
+good for this API and for what the route requires. The token reaches the handler as a request attribute.
+
+```php
+use Clavia\Sdk\Api\AccessToken;
+use Clavia\Sdk\Api\Introspection;
+use Clavia\Sdk\Api\ProtectedResourceMetadata;
+use Clavia\Sdk\Api\RequireAccessToken;
+use Clavia\Sdk\Api\Requirements;
+use Clavia\Sdk\Api\Verifier;
+
+$verifier = new Verifier(
+    $discovery,
+    audience: 'https://reports.example.com',       // the API's identifier at Clavia
+    url: 'https://reports.example.com',            // its public URL
+    introspection: Introspection::asClient('reports-api', $secret),   // for opaque tokens; optional
+);
+
+$readReports = new RequireAccessToken($verifier, Requirements::scopes('read:reports'), $psr17Factory, $psr17Factory);
+$exportReports = new RequireAccessToken(
+    $verifier,
+    Requirements::scopes('export:reports')->withAcr('urn:clavia:mfa'),
+    $psr17Factory,
+    $psr17Factory,
+);
+
+// in a handler behind it
+$token = $request->getAttribute(AccessToken::class);   // $token->sub, $token->scopes, $token->claims
+
+// at /.well-known/oauth-protected-resource (RFC 9728)
+$metadata = new ProtectedResourceMetadata($verifier, ['read:reports', 'export:reports'], $psr17Factory, $psr17Factory);
+```
+
+A token is read from the `Authorization: Bearer` header only. A JWT is verified with the issuer's key and that
+key's own algorithm, never the one its header names; its issuer, its audience (before any scope) and its expiry are
+checked. Any other token goes to the issuer's introspection endpoint, and the answer is kept only when you ask
+(`cachedFor()`, at most a minute). A refusal answers with its status and its `WWW-Authenticate` challenge:
+`insufficient_scope` (`403`) names the scopes, and `insufficient_user_authentication` (`401`, RFC 9470) names the
+`acr_values` or `max_age` the client must come back with. Outside the middleware, `$verifier->verify($request,
+$requirements)` returns the `AccessToken` or throws a `TokenRefused`, whose `response()` is the answer to send.
 
 ## The other SDKs
 
