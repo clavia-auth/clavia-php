@@ -33,7 +33,7 @@ final class Base64Url
     /** The bytes \$value encodes, or null when it is not base64url (padding, another alphabet, a stray character). */
     public static function decode(string $value): ?string
     {
-        if (preg_match('/^[A-Za-z0-9_-]*$/', $value) !== 1) {
+        if (preg_match('/^[A-Za-z0-9_-]*$/D', $value) !== 1) {
             return null;
         }
         $bytes = base64_decode(strtr($value, '-_', '+/'), true);

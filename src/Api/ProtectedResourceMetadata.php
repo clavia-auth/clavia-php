@@ -58,7 +58,7 @@ final readonly class ProtectedResourceMetadata implements RequestHandlerInterfac
         private StreamFactoryInterface $streams,
     ) {
         foreach ($scopesSupported as $scope) {
-            if (preg_match('/^[\x21\x23-\x5B\x5D-\x7E]+$/', $scope) !== 1) {
+            if (preg_match('/^[\x21\x23-\x5B\x5D-\x7E]+$/D', $scope) !== 1) {
                 throw new InvalidArgumentException('A scope is printable ASCII, with no space, quote or backslash.');
             }
         }
