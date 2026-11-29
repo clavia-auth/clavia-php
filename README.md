@@ -108,8 +108,10 @@ its audience (before any scope) and its expiry are checked. Any other token goes
 endpoint, and the answer is kept only when you ask (`cachedFor()`, at most a minute). A refusal answers with its
 status and its `WWW-Authenticate` challenge: `insufficient_scope` (`403`) names the scopes, and
 `insufficient_user_authentication` (`401`, RFC 9470) names the `acr_values` or `max_age` the client must come back
-with. Outside the middleware, `$verifier->verify($request, $requirements)` returns the `AccessToken` or throws a
-`TokenRefused`, whose `response()` is the answer to send.
+with. A client acting as itself (its `sub` is its `client_id`, `$token->machine`) has no person to step up: a level
+and a recent sign-in don't apply to it, and its scopes still do. Outside the middleware,
+`$verifier->verify($request, $requirements)` returns the `AccessToken` or throws a `TokenRefused`, whose
+`response()` is the answer to send.
 
 [`examples/api`](examples/api) is a whole API on it in one file, which the end-to-end tests drive against Clavia's
 stack.
