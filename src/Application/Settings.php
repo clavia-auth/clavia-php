@@ -1,0 +1,313 @@
+<?php
+
+/**
+ * This file is part of clavia-auth/clavia-php, the Clavia SDK for PHP applications and APIs.
+ *
+ * @license   BSD-3-Clause — see the LICENSE file distributed with this source code.
+ * @copyright Copyright (c) 2026 Phayne Limited. (https://phayne.io)
+ */
+
+declare(strict_types=1);
+
+namespace Clavia\Sdk\Application;
+
+use Clavia\Sdk\ClientAuthentication;
+use Clavia\Sdk\Environment;
+use Clavia\Sdk\Issuer;
+use InvalidArgumentException;
+use SensitiveParameter;
+
+use function array_unique;
+use function array_values;
+use function getenv;
+use function is_array;
+use function is_string;
+use function parse_url;
+use function preg_match;
+use function rtrim;
+use function sprintf;
+use function str_contains;
+use function strtolower;
+
+use const PHP_URL_SCHEME;
+
+/**
+ * What {@see Authentication} is configured with (clavia's `docs/design/sdks.md` §3), each value checked here: a
+ * mistake is an `InvalidArgumentException` at start, not a failed sign-in later.
+ *
+ * - `issuer`: the {@see Issuer}, the single source of every endpoint.
+ * - `clientId` and `clientSecret`, with the {@see ClientAuthentication} the client is registered with
+ *   (`client_secret_basic` by default, or `client_secret_post`). The secret is never shown.
+ * - `appUrl`: the application's public origin, with no path or query. https; plain http only to this machine,
+ *   with an issuer in {@see Environment::Development}. Over plain http the cookies lose their `__Host-` prefix and
+ *   `Secure` (§2, _Cookies_).
+ * - `sessionKeys`: the {@see SessionKeys} sessions and attempts are sealed with.
+ * - `scopes`: `openid profile email` by default; `openid` is always asked for.
+ * - `audience`: the one API the session's access token is for, if any.
+ * - `absoluteLifetime`: how long a session lasts at most, 7 days by default, 5 minutes to 90 days.
+ * - `base`: where {@see Routes} serves its paths, `/auth` by default (`/auth/sign-in`, `/auth/callback`).
+ *
+ * {@see Settings::fromEnvironment()} reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`,
+ * `CLAVIA_APP_URL` and `CLAVIA_SESSION_KEY`; nothing else reads the environment.
+ *
+ * Example:
+ *
+ * ```php
+ * $settings = Settings::fromEnvironment()
+ *     ->withAudience('https://reports.example.com')
+ *     ->withAbsoluteLifetime(86_400);
+ *
+ * $settings = Settings::of(
+ *     Issuer::fromUrl('https://auth.example.com'),
+ *     'reports-app',
+ *     $secret,
+ *     'https://reports.example.com',
+ *     SessionKeys::fromKeys([$key]),
+ * );
+ * ```
+ */
+final readonly class Settings
+{
+    public const string CLIENT_ID = 'CLAVIA_CLIENT_ID';
+    public const string CLIENT_SECRET = 'CLAVIA_CLIENT_SECRET';
+    public const string APP_URL = 'CLAVIA_APP_URL';
+
+    /** What is asked for when the application says nothing. */
+    public const array DEFAULT_SCOPES = ['openid', 'profile', 'email'];
+
+    public const int DEFAULT_ABSOLUTE_LIFETIME = 7 * 86_400;
+    public const int LEAST_ABSOLUTE_LIFETIME = 300;
+    public const int MOST_ABSOLUTE_LIFETIME = 90 * 86_400;
+
+    public const string DEFAULT_BASE = '/auth';
+
+    /** An OAuth 2.0 scope token (RFC 6749 §3.3). */
+    private const string SCOPE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/D';
+
+    /**
+     * @param list<string> $scopes
+     */
+    private function __construct(
+        public Issuer $issuer,
+        public string $clientId,
+        private string $clientSecret,
+        public ClientAuthentication $clientAuthentication,
+        public string $appUrl,
+        public SessionKeys $sessionKeys,
+        public array $scopes,
+        public ?string $audience,
+        public int $absoluteLifetime,
+        public string $base,
+    ) {
+    }
+
+    /**
+     * @throws InvalidArgumentException when the client id or secret is empty, or \$appUrl is not the application's
+     *         https origin (plain http only to this machine, in development)
+     */
+    public static function of(
+        Issuer $issuer,
+        string $clientId,
+        #[SensitiveParameter] string $clientSecret,
+        string $appUrl,
+        SessionKeys $sessionKeys,
+        ClientAuthentication $clientAuthentication = ClientAuthentication::ClientSecretBasic,
+    ): self {
+        if ($clientId === '') {
+            throw new InvalidArgumentException('The client id is required.');
+        }
+        if ($clientSecret === '') {
+            throw new InvalidArgumentException('The client secret is required.');
+        }
+
+        return new self(
+            $issuer,
+            $clientId,
+            $clientSecret,
+            $clientAuthentication,
+            self::origin($issuer, $appUrl),
+            $sessionKeys,
+            self::DEFAULT_SCOPES,
+            null,
+            self::DEFAULT_ABSOLUTE_LIFETIME,
+            self::DEFAULT_BASE,
+        );
+    }
+
+    /**
+     * The settings named by `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`, `CLAVIA_APP_URL` and
+     * `CLAVIA_SESSION_KEY`, from \$variables when given (for tests), from the process's environment otherwise; the
+     * other settings at their defaults, for the `with` methods to change.
+     *
+     * @param array<string, string>|null $variables
+     * @throws InvalidArgumentException when a variable is missing, empty or refused
+     */
+    public static function fromEnvironment(
+        Environment $environment = Environment::Production,
+        #[SensitiveParameter] ?array $variables = null,
+        ClientAuthentication $clientAuthentication = ClientAuthentication::ClientSecretBasic,
+    ): self {
+        return self::of(
+            Issuer::fromEnvironment($environment, $variables),
+            self::variable(self::CLIENT_ID, $variables),
+            self::variable(self::CLIENT_SECRET, $variables),
+            self::variable(self::APP_URL, $variables),
+            SessionKeys::fromEnvironment($variables),
+            $clientAuthentication,
+        );
+    }
+
+    /**
+     * The scopes to ask for, `openid` first and always.
+     *
+     * @param list<string> $scopes
+     * @throws InvalidArgumentException when one is not a scope token (RFC 6749 §3.3)
+     */
+    public function withScopes(array $scopes): self
+    {
+        foreach ($scopes as $scope) {
+            if (preg_match(self::SCOPE, $scope) !== 1) {
+                throw new InvalidArgumentException(
+                    'Scopes are OAuth 2.0 scope tokens (RFC 6749 §3.3), with no space or quote.',
+                );
+            }
+        }
+        $scopes = array_values(array_unique(['openid', ...$scopes]));
+
+        return $this->with(scopes: $scopes);
+    }
+
+    /** @throws InvalidArgumentException when \$audience is empty */
+    public function withAudience(string $audience): self
+    {
+        if ($audience === '') {
+            throw new InvalidArgumentException('The audience, when given, is the API\'s identifier.');
+        }
+
+        return $this->with(audience: $audience);
+    }
+
+    /** @throws InvalidArgumentException when \$seconds is not from 5 minutes to 90 days */
+    public function withAbsoluteLifetime(int $seconds): self
+    {
+        if ($seconds < self::LEAST_ABSOLUTE_LIFETIME || $seconds > self::MOST_ABSOLUTE_LIFETIME) {
+            throw new InvalidArgumentException(sprintf(
+                'A session\'s absolute lifetime is %d seconds; it is from %d to %d.',
+                $seconds,
+                self::LEAST_ABSOLUTE_LIFETIME,
+                self::MOST_ABSOLUTE_LIFETIME,
+            ));
+        }
+
+        return $this->with(absoluteLifetime: $seconds);
+    }
+
+    /** @throws InvalidArgumentException when \$base is not a local path, such as `/auth` */
+    public function withBase(string $base): self
+    {
+        $trimmed = rtrim($base, '/');
+        if (
+            $trimmed === ''
+            || preg_match('#^/[^/\\\\]#', $trimmed) !== 1
+            || preg_match('#[\x00-\x20\x7F?\#\\\\]#', $trimmed) === 1
+        ) {
+            throw new InvalidArgumentException('The routes\' base is a local path, such as /auth.');
+        }
+
+        return $this->with(base: $trimmed);
+    }
+
+    /** Where the issuer sends the browser back: `{appUrl}{base}/callback`, to be registered as the client's. */
+    public function redirectUri(): string
+    {
+        return $this->appUrl . $this->base . '/callback';
+    }
+
+    /** Whether the cookies are `__Host-` and `Secure`: always, but over plain http to this machine. */
+    public function secureCookies(): bool
+    {
+        return strtolower((string) parse_url($this->appUrl, PHP_URL_SCHEME)) === 'https';
+    }
+
+    /**
+     * The secret, for the requests to the issuer only.
+     *
+     * @internal
+     * @psalm-internal Clavia\Sdk
+     */
+    public function secret(): string
+    {
+        return $this->clientSecret;
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return [
+            'issuer' => $this->issuer,
+            'clientId' => $this->clientId,
+            'clientSecret' => '[hidden]',
+            'clientAuthentication' => $this->clientAuthentication,
+            'appUrl' => $this->appUrl,
+            'sessionKeys' => '[hidden]',
+            'scopes' => $this->scopes,
+            'audience' => $this->audience,
+            'absoluteLifetime' => $this->absoluteLifetime,
+            'base' => $this->base,
+        ];
+    }
+
+    /** @param list<string>|null $scopes */
+    private function with(
+        ?array $scopes = null,
+        ?string $audience = null,
+        ?int $absoluteLifetime = null,
+        ?string $base = null,
+    ): self {
+        return new self(
+            $this->issuer,
+            $this->clientId,
+            $this->clientSecret,
+            $this->clientAuthentication,
+            $this->appUrl,
+            $this->sessionKeys,
+            $scopes ?? $this->scopes,
+            $audience ?? $this->audience,
+            $absoluteLifetime ?? $this->absoluteLifetime,
+            $base ?? $this->base,
+        );
+    }
+
+    /** The application's origin, `scheme://host[:port]`, as the issuer's rules allow it. */
+    private static function origin(Issuer $issuer, string $appUrl): string
+    {
+        $parts = parse_url($appUrl);
+        if (
+            !$issuer->permits($appUrl)
+            || !is_array($parts)
+            || isset($parts['query'])
+            || !isset($parts['scheme'], $parts['host'])
+            || (($parts['path'] ?? '/') !== '/' && ($parts['path'] ?? '') !== '')
+            || str_contains($appUrl, '?')
+        ) {
+            throw new InvalidArgumentException(
+                'The application\'s URL is its https origin, with no path, query, fragment or credentials '
+                . '(plain http only to localhost, in development).',
+            );
+        }
+
+        return strtolower($parts['scheme']) . '://' . strtolower($parts['host'])
+            . (isset($parts['port']) ? ':' . $parts['port'] : '');
+    }
+
+    /** @param array<string, string>|null $variables */
+    private static function variable(string $name, #[SensitiveParameter] ?array $variables): string
+    {
+        $value = $variables === null ? getenv($name) : ($variables[$name] ?? null);
+        if (!is_string($value) || $value === '') {
+            throw new InvalidArgumentException(sprintf('%s is not set.', $name));
+        }
+
+        return $value;
+    }
+}
