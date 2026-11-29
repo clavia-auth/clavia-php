@@ -60,7 +60,8 @@ final readonly class Requirements
 
     /**
      * The `acr` values one of which the sign-in must have reached; `401 insufficient_user_authentication` names
-     * them otherwise, so that the client sends the person through a step-up.
+     * them otherwise, so that the client sends the person through a step-up. A client acting as itself
+     * ({@see AccessToken::$machine}) has no person to step up, and is not held to it.
      *
      * @throws InvalidArgumentException when there is none, or one holds a space, a quote or a backslash
      */
@@ -74,7 +75,8 @@ final readonly class Requirements
     }
 
     /**
-     * How recent the sign-in must be, in seconds; refused as `insufficient_user_authentication` with `max_age`.
+     * How recent the sign-in must be, in seconds; refused as `insufficient_user_authentication` with `max_age`. A
+     * client acting as itself is not held to it either.
      *
      * @throws InvalidArgumentException when \$seconds is negative
      */

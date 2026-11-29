@@ -66,6 +66,14 @@ All notable changes to this package are recorded here. It follows
     They need Redis 7.0 or later, standalone or Sentinel, not a Cluster, and a client with no serializer or prefix of
     its own.
 
+### Changed
+
+- **A route's `acr` and `max_age` no longer apply to a client acting as itself.** That is a token whose `sub` is its
+  `client_id` (RFC 9068 §2.2), now `Api\AccessToken::$machine`. Such a token has no person to step up, so it was
+  refused with a challenge it could never meet. Clavia's own Management API already lets it through
+  (clavia-auth/clavia#268). Its audience and scopes are still checked, and a token with no `sub` is still held to
+  `Requirements::withAcr()` and `withMaxAge()`. An API that wants a person on a route checks `$token->sub !== null`.
+
 ## [0.1.0] - 2026-11-29
 
 Tested against Clavia 0.6.1, the oldest release it supports, and Clavia's `edge`. The first release: access token

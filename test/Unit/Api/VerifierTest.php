@@ -377,6 +377,40 @@ final class VerifierTest extends TestCase
         );
     }
 
+    public function testAClientActingAsItselfIsSparedALevelAndARecentSignIn(): void
+    {
+        // It has no person to step up (clavia's docs/design/sdks.md §2, Step-up and machine tokens).
+        $jwt = $this->tokens->sign(Tokens::claims($this->now, [
+            'sub' => 'reports-app',
+            'acr' => null,
+            'auth_time' => null,
+        ]));
+
+        $token = $this->verifier()->verify(
+            $this->request($jwt),
+            Requirements::scopes('read:reports')->withAcr('urn:clavia:mfa')->withMaxAge(300),
+        );
+
+        self::assertTrue($token->machine);
+        self::assertNull($token->sub);
+    }
+
+    public function testAMachineTokenIsStillHeldToItsScopes(): void
+    {
+        $jwt = $this->tokens->sign(Tokens::claims($this->now, ['sub' => 'reports-app', 'acr' => null]));
+
+        $refused = $this->refused($this->request($jwt), Requirements::scopes('admin')->withAcr('urn:clavia:mfa'));
+
+        self::assertSame(TokenRefusal::InsufficientScope, $refused->reason);
+    }
+
+    public function testAPersonsTokenIsNoMachine(): void
+    {
+        $token = $this->verifier()->verify($this->request($this->tokens->sign(Tokens::claims($this->now))));
+
+        self::assertFalse($token->machine);
+    }
+
     public function testNoAuthTimeFailsAMaxAge(): void
     {
         $jwt = $this->tokens->sign(Tokens::claims($this->now, ['auth_time' => null]));

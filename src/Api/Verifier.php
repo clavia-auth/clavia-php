@@ -191,7 +191,8 @@ final class Verifier
         $tooOld = $requirements->maxAge !== null
             && ($checked->authTime === null
                 || $checked->authTime + $requirements->maxAge < $this->discovery->http()->now());
-        if ($acrFallsShort || $tooOld) {
+        // A level and a recent sign-in concern a person: a client acting as itself has none to step up.
+        if (!$checked->machine && ($acrFallsShort || $tooOld)) {
             throw $this->refused(
                 TokenRefusal::InsufficientUserAuthentication,
                 $scheme,
