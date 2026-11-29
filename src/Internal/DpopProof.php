@@ -33,6 +33,7 @@ use function is_array;
 use function is_int;
 use function is_string;
 use function json_decode;
+use function max;
 use function rtrim;
 use function strlen;
 use function strtr;
@@ -50,7 +51,8 @@ use const JSON_THROW_ON_ERROR;
  *   normalised;
  * - `iat` at most {@see DpopProof::LIFETIME_SECONDS} old and {@see DpopProof::SKEW_SECONDS} ahead;
  * - `ath` the access token's hash; the key's RFC 7638 thumbprint the one the token is bound to;
- * - its `jti` claimed once per key, last, so a proof that fails another check spends nothing.
+ * - its `jti` claimed once per key, last, so a proof that fails another check spends nothing, and remembered past
+ *   the last second the proof could be accepted.
  *
  * @internal
  * @psalm-internal Clavia\Sdk
@@ -98,10 +100,12 @@ final class DpopProof
             return false;
         }
 
-        // RFC 9449 §11.1: once per key, remembered for as long as the proof could still be accepted.
+        // RFC 9449 §11.1: once per key, remembered for as long as the proof could still be accepted (until it is
+        // LIFETIME_SECONDS past its iat, which may be ahead of now), with the skew again for processes whose clocks
+        // differ, and a second for a cache that counts whole seconds.
         return $replays->claim(
             'dpop:' . $jkt . ':' . hash('sha256', $jti),
-            self::LIFETIME_SECONDS + self::SKEW_SECONDS,
+            max(1, $iat + self::LIFETIME_SECONDS - $now) + self::SKEW_SECONDS + 1,
         );
     }
 

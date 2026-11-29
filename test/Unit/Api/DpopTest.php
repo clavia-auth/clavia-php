@@ -296,6 +296,30 @@ final class DpopTest extends TestCase
         self::assertSame(TokenRefusal::InvalidDpopProof, $this->refused($this->dpop($token, $proof))->reason);
     }
 
+    /** @return iterable<string, array{int}> */
+    public static function issuedAt(): iterable
+    {
+        yield 'nearly as late as it may be' => [-59];
+        yield 'now' => [0];
+        yield 'as far ahead as it may be' => [5];
+    }
+
+    #[DataProvider('issuedAt')]
+    public function testAProofIsRememberedForAsLongAsItCouldBeAccepted(int $offset): void
+    {
+        // The proof is accepted while it is at most 60 s old: replayed at each of those seconds, it is refused.
+        $token = $this->bound();
+        $proof = $this->tokens->proof($token, $this->now, claims: ['iat' => $this->now + $offset]);
+        $verifier = $this->verifier();
+        $verifier->verify($this->dpop($token, $proof));
+
+        for ($elapsed = 1; $elapsed <= 60 + $offset; ++$elapsed) {
+            $this->clock->advance(1);
+            $refused = $this->refused($this->dpop($token, $proof), $verifier);
+            self::assertSame(TokenRefusal::InvalidDpopProof, $refused->reason, 'Replayed ' . $elapsed . ' s later.');
+        }
+    }
+
     public function testAProofRefusedForAnotherReasonSpendsNothing(): void
     {
         $token = $this->bound();
