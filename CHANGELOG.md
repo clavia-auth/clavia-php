@@ -77,6 +77,11 @@ All notable changes to this package are recorded here. It follows
   - **`RequireSession`**, a PSR-15 middleware: the request goes on with its `CurrentSession` as the attribute
     `RequireSession::ATTRIBUTE`, or the browser is sent `303` to `{base}/sign-in` with the page it asked for as
     `return_to` (`/` when that is not a local path).
+- **`examples/app`**, a server-rendered application on `Clavia\Sdk\Application` under PHP's built-in server, behind
+  `Routes` and `RequireSession`, with the Redis stores (#23). The end-to-end tests drive it over HTTP through Clavia's
+  own pages, at the release this package states and at `edge`: sign-in, a refresh past an access token's lifetime,
+  twenty parallel `accessToken()` calls across two processes making one refresh, sign-out at Clavia, back-channel
+  logout when an operator ends the session, and a step-up with an authenticator app (`test/E2e/README.md`).
 
     The cookies are `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`; over `http://localhost` in
     development, the same without the prefix and `Secure`.

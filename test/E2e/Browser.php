@@ -33,15 +33,18 @@ use const PHP_URL_HOST;
 /**
  * An HTTP client for the stack, as a browser without JavaScript: the stack's names reached at its address (no
  * /etc/hosts entry), its own CA the only one trusted, cookies kept, redirects followed only when asked, and never
- * anywhere but the stack's own hosts. As clavia's own `Browser.php`.
+ * anywhere but the stack's own hosts and the applications it is given (`http://localhost:{port}`). As clavia's own
+ * `Browser.php`.
  */
 final class Browser
 {
     private readonly Client $client;
+    private readonly CookieJar $cookies;
     private ?ResponseInterface $last = null;
     private string $lastUrl = '';
 
-    public function __construct(private readonly Stack $stack)
+    /** @param list<string> $applications the origins of the applications on this machine it may go to */
+    public function __construct(private readonly Stack $stack, private readonly array $applications = [])
     {
         $connectTo = [];
         foreach (['auth', 'management'] as $host) {
@@ -50,7 +53,7 @@ final class Browser
         $this->client = new Client([
             'allow_redirects' => false,
             'http_errors' => false,
-            'cookies' => new CookieJar(),
+            'cookies' => $this->cookies = new CookieJar(),
             'verify' => $stack->certificateAuthority,
             'timeout' => 20,
             'curl' => [CURLOPT_CONNECT_TO => $connectTo],
@@ -62,12 +65,26 @@ final class Browser
     {
         $host = (string) parse_url($url, PHP_URL_HOST);
         $hosts = ['auth.' . Stack::DOMAIN, 'management.' . Stack::DOMAIN];
-        if (!str_starts_with($url, 'https://') || !in_array($host, $hosts, true)) {
+        $onTheStack = str_starts_with($url, 'https://') && in_array($host, $hosts, true);
+        if (!$onTheStack && !$this->isApplication($url)) {
             throw new RuntimeException(sprintf('%s is not on the stack.', $url));
         }
         $this->lastUrl = $url;
 
         return $this->last = $this->client->request($method, $url, $options);
+    }
+
+    /** The value of the cookie \$name the browser keeps for \$url's host, or null: Clavia has cookies of its own. */
+    public function cookie(string $name, string $url): ?string
+    {
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        foreach ($this->cookies as $cookie) {
+            if ($cookie->getName() === $name && $cookie->matchesDomain($host)) {
+                return $cookie->getValue();
+            }
+        }
+
+        return null;
     }
 
     public function last(): ResponseInterface
@@ -103,6 +120,17 @@ final class Browser
         }
 
         return (string) preg_replace('#^(https?://[^/]+).*$#', '$1', $this->lastUrl) . '/' . ltrim($location, '/');
+    }
+
+    private function isApplication(string $url): bool
+    {
+        foreach ($this->applications as $origin) {
+            if ($url === $origin || str_starts_with($url, $origin . '/') || str_starts_with($url, $origin . '?')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function isRedirect(ResponseInterface $response): bool

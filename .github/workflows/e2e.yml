@@ -1,10 +1,10 @@
 name: End to end
 
-# The example API of examples/api against Clavia as it is deployed: the stack of clavia's test/e2e (Caddy with the
-# production Caddyfile and a test certificate, PHP-FPM, PostgreSQL, Redis, OpenFGA, Mailpit), run from the
-# published image of the Clavia release composer.json states (extra.clavia.release) and from `edge`
-# (docs/design/sdks.md §2, *Versions*, §8; clavia's docs/design/end-to-end-scenarios.md). test/E2e/README.md says
-# what it checks and how to run it on a machine.
+# The example API of examples/api and the example application of examples/app against Clavia as it is deployed:
+# the stack of clavia's test/e2e (Caddy with the production Caddyfile and a test certificate, PHP-FPM, PostgreSQL,
+# Redis, OpenFGA, Mailpit), run from the published image of the Clavia release composer.json states
+# (extra.clavia.release) and from `edge` (docs/design/sdks.md §2, *Versions*, §8; clavia's
+# docs/design/end-to-end-scenarios.md). test/E2e/README.md says what it checks and how to run it on a machine.
 on:
   push:
     branches: [main]
@@ -37,7 +37,7 @@ jobs:
       fail-fast: false
       matrix:
         clavia: ["${{ needs.release.outputs.version }}", edge]
-    # The Redis the example API remembers DPoP proofs in, on this runner (the stack's own is not published).
+    # The Redis the examples keep DPoP proofs and sessions in, on this runner (the stack's own is not published).
     services:
       redis:
         image: redis:7-alpine
@@ -48,6 +48,8 @@ jobs:
       CLAVIA_E2E_IMAGE: ghcr.io/clavia-auth/clavia:${{ matrix.clavia }}
       CLAVIA_E2E_WORK: ${{ github.workspace }}/clavia/test/e2e/.work
       CLAVIA_TEST_REDIS: 127.0.0.1:6379
+      # To Clavia's containers, app.clavia.test is this runner: the example application's back-channel logout URI.
+      CLAVIA_E2E_COMPOSE_OVERRIDE: ${{ github.workspace }}/test/E2e/compose.override.yaml
     steps:
       - uses: actions/checkout@v7
 

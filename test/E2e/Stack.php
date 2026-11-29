@@ -92,6 +92,18 @@ final readonly class Stack
         return $this->managementUrl('/api/v1/');
     }
 
+    /** The stack's certificate, for `*.clavia.test`, made by `up.sh`: what this machine's https front serves. */
+    public function certificate(): string
+    {
+        return self::existing($this->work . '/certs/' . self::DOMAIN . '.pem');
+    }
+
+    /** The key of {@see Stack::certificate()}. */
+    public function certificateKey(): string
+    {
+        return self::existing($this->work . '/certs/' . self::DOMAIN . '-key.pem');
+    }
+
     /** The stack's compose file, to run Clavia's shell in its `php` container. */
     public function composeFile(): string
     {
