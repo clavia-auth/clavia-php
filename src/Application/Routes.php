@@ -28,7 +28,9 @@ use function substr;
  *
  * - `GET {base}/sign-in?return_to=/path`: {@see Authentication::beginSignIn()};
  * - `GET {base}/callback`: {@see Authentication::completeSignIn()}, the redirect URI to register,
- *   `{appUrl}{base}/callback`.
+ *   `{appUrl}{base}/callback`;
+ * - `POST {base}/backchannel-logout`: {@see Authentication::backChannelLogout()}, the back-channel logout URI to
+ *   register, `{appUrl}{base}/backchannel-logout`.
  *
  * Any other path answers `404`, and another method on a route `405`, so an application can mount it on `{base}/*`
  * alone and leave everything else to its own routes.
@@ -43,12 +45,12 @@ use function substr;
 final readonly class Routes implements RequestHandlerInterface
 {
     /**
-     * Each route under `base`, and the one method it answers. Sign-out (`POST sign-out`) and back-channel logout
-     * (`POST backchannel-logout`) join them with their own slices.
+     * Each route under `base`, and the one method it answers.
      */
     private const array ROUTES = [
         'sign-in' => RequestMethodInterface::METHOD_GET,
         'callback' => RequestMethodInterface::METHOD_GET,
+        'backchannel-logout' => RequestMethodInterface::METHOD_POST,
     ];
 
     public function __construct(private Authentication $authentication)
@@ -75,6 +77,7 @@ final readonly class Routes implements RequestHandlerInterface
 
         return match ($route) {
             'sign-in' => $this->authentication->beginSignIn($request),
+            'backchannel-logout' => $this->authentication->backChannelLogout($request),
             default => $this->authentication->completeSignIn($request),
         };
     }

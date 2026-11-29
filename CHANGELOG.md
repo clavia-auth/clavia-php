@@ -8,8 +8,8 @@ All notable changes to this package are recorded here. It follows
 ### Added
 
 - `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). A person can sign in, and the application
-  can read their session and call an API with a token that stays fresh; sign-out, back-channel logout and step-up
-  arrive in the next releases.
+  can read their session and call an API with a token that stays fresh; a session ended at the issuer ends here too;
+  sign-out and step-up arrive in the next releases.
   - **`Authentication`**, with `beginSignIn()` and `completeSignIn()` (#19), PSR-7 in and out, as clavia's
     `docs/design/sdks.md` §5.1 says:
     - the sign-in makes a `state`, a `nonce` and a PKCE verifier (S256), keeps the attempt for ten minutes, sealed,
@@ -40,6 +40,17 @@ All notable changes to this package are recorded here. It follows
     - an `invalid_grant` ends the session, and `accessToken()` gives null, so the person signs in again. Any other
       failure throws `SignInRefused` (`provider_error` or `unreachable`) and keeps the session, since its refresh
       token was not spent. A session without a refresh token ends with its access token.
+  - **`Authentication::backChannelLogout()`** (#22), as §5.4 says: `POST {base}/backchannel-logout` takes the logout
+    token the issuer posts whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning), and
+    ends every session of its `sid`, or of its `sub` when it names no `sid`. The token is checked as OpenID Connect
+    Back-Channel Logout 1.0 §2.6 says: `typ` `logout+jwt` when it has one; the issuer's key by `kid`, with that key's
+    own algorithm; `iss`; `aud` this client; `iat` within five minutes either way, and `exp` when it has one; the
+    back-channel logout event; a `sid` or a `sub`; no `nonce`; and its `jti` claimed once, after every other check.
+    It answers `200`, or `400` `{"error":"invalid_request"}` for a token refused or a request that is not one form
+    with one `logout_token`, never cached (§2.8); a refusal is logged by its reason, never with the token. Register
+    `{appUrl}{base}/backchannel-logout` as the client's back-channel logout URI. `Authentication` now takes a
+    `ReplayCache` after the attempt store, where the tokens are remembered: `RedisReplayCache` in production,
+    `InMemoryReplayCache::forDevelopment()` in development.
   - **`RequireSession`**, a PSR-15 middleware: the request goes on with its `CurrentSession` as the attribute
     `RequireSession::ATTRIBUTE`, or the browser is sent `303` to `{base}/sign-in` with the page it asked for as
     `return_to` (`/` when that is not a local path).
@@ -53,8 +64,8 @@ All notable changes to this package are recorded here. It follows
     minute to the absolute lifetime; left at its default, never longer than it) and `withBase()` (`/auth`).
     `Settings::fromEnvironment()` reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`, `CLAVIA_APP_URL`
     and `CLAVIA_SESSION_KEY`.
-  - **`Routes`**, a PSR-15 handler serving `GET {base}/sign-in` and `GET {base}/callback`; any other path is a `404`,
-    another method a `405`.
+  - **`Routes`**, a PSR-15 handler serving `GET {base}/sign-in`, `GET {base}/callback` and
+    `POST {base}/backchannel-logout`; any other path is a `404`, another method a `405`.
   - **`SignInRefused`**, with its `SignInRefusal` (`unknown_attempt`, `access_denied`, `provider_error`,
     `unreachable`) and `status()`, joins the closed set as `ErrorKind::SignInRefused`. It keeps the issuer's `error`
     code (`errorCode`), never its description; refusals are logged by reason and code.

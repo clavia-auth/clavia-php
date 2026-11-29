@@ -32,6 +32,7 @@ use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
+use stdClass;
 
 use function array_filter;
 use function base64_decode;
@@ -241,6 +242,51 @@ final class FakeProvider implements ClientInterface
         }
 
         return (string) $parameters['redirect_uri'] . '?' . http_build_query($callback, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * A logout token for the person and the session it signs in (Back-Channel Logout §2.4), as the issuer posts it
+     * when that session ends: `typ` `logout+jwt`, the back-channel logout event, a fresh `jti`. \$claims and \$header
+     * go over it (a null removes one); \$signedWith is who signs it, as for {@see FakeProvider::$idToken}.
+     *
+     * @param array<string, mixed> $claims
+     * @param array<string, mixed> $header
+     */
+    public function logoutToken(array $claims = [], array $header = [], string $signedWith = 'issuer'): string
+    {
+        $claims += [
+            'iss' => self::ISSUER,
+            'aud' => self::CLIENT_ID,
+            'iat' => $this->time(),
+            'exp' => $this->time() + 120,
+            'jti' => bin2hex(random_bytes(16)),
+            'sub' => $this->person['sub'],
+            'sid' => $this->sid,
+            'events' => ['http://schemas.openid.net/event/backchannel-logout' => new stdClass()],
+        ];
+        $keys = Tokens::keys();
+        [$key, $alg] = match ($signedWith) {
+            'foreign' => [$keys->foreign, 'ES256'],
+            'hmac' => [$keys->secretClient, 'HS256'],
+            'pss' => [$keys->withoutAlg($keys->rsa), 'PS256'],
+            'rsa' => [$keys->rsa, 'RS256'],
+            'none' => [null, 'none'],
+            default => [$keys->ec, 'ES256'],
+        };
+        $header += [
+            'alg' => $alg,
+            'typ' => 'logout+jwt',
+            'kid' => $signedWith === 'rsa' || $signedWith === 'pss' ? 'rsa' : 'ec',
+        ];
+        $token = self::jwt(
+            array_filter($header, static fn (mixed $value): bool => $value !== null),
+            array_filter($claims, static fn (mixed $value): bool => $value !== null),
+            $key,
+            $alg,
+        );
+        $this->secrets[] = $token;
+
+        return $token;
     }
 
     #[Override]

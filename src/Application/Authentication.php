@@ -21,6 +21,7 @@ use Clavia\Sdk\Internal\Jws;
 use Clavia\Sdk\Internal\Sealing;
 use Clavia\Sdk\IssuerProblem;
 use Clavia\Sdk\IssuerUnavailable;
+use Clavia\Sdk\ReplayCache;
 use Closure;
 use Fig\Http\Message\StatusCodeInterface;
 use InvalidArgumentException;
@@ -34,6 +35,7 @@ use RuntimeException;
 use SensitiveParameter;
 
 use function array_is_list;
+use function abs;
 use function array_key_exists;
 use function base64_encode;
 use function count;
@@ -46,6 +48,7 @@ use function in_array;
 use function is_array;
 use function is_int;
 use function is_string;
+use function json_encode;
 use function max;
 use function min;
 use function random_bytes;
@@ -55,6 +58,7 @@ use function trim;
 use function urldecode;
 use function urlencode;
 
+use const JSON_THROW_ON_ERROR;
 use const PHP_QUERY_RFC3986;
 
 /**
@@ -80,7 +84,14 @@ use const PHP_QUERY_RFC3986;
  *   and so the cookie, never changes.
  * - {@see RequireSession} is the PSR-15 middleware for the pages that need a person.
  *
- * {@see Routes} serves both under `base`. Two hooks shape a sign-in:
+ * Sessions also end from the issuer (§5.4):
+ *
+ * - {@see Authentication::backChannelLogout()} serves `POST {base}/backchannel-logout`, where the issuer posts a
+ *   logout token whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning): every session
+ *   of its `sid` ends here too, or of its `sub` when it names no `sid`. Register `{appUrl}{base}/backchannel-logout`
+ *   as the client's back-channel logout URI.
+ *
+ * {@see Routes} serves them under `base`. Two hooks shape a sign-in:
  *
  * - `onSignedIn(Person $person, array $claims)`, called once a person has signed in and before the session is made,
  *   with the ID token's claims: it returns `['data' => …]` to keep as the session's `data` (at most 4 KiB of JSON),
@@ -103,6 +114,7 @@ use const PHP_QUERY_RFC3986;
  *     $discovery,
  *     new RedisSessionStore($redis),
  *     new RedisAttemptStore($redis),
+ *     new RedisReplayCache($redis),
  *     $factory,
  *     $factory,
  *     onSignedIn: static fn (Person $person, array $claims): ?array => $person->emailVerified === true
@@ -129,10 +141,19 @@ final class Authentication
     /** How often, at most, when a session was last seen is written back, in seconds. */
     public const int TOUCH_INTERVAL = 60;
 
+    /** How far a logout token's `iat` may be from now, either way, in seconds (§7). */
+    public const int LOGOUT_TOKEN_WINDOW = 300;
+
+    /** The event a logout token carries (OpenID Connect Back-Channel Logout 1.0 §2.4). */
+    public const string BACK_CHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+
     private const string AUTHORIZATION = 'authorization_endpoint';
     private const string PUSHED = 'pushed_authorization_request_endpoint';
     private const string TOKEN = 'token_endpoint';
     private const string USERINFO = 'userinfo_endpoint';
+
+    /** A logout token's `jti` is remembered longer than the token can be accepted, so a replay is always caught. */
+    private const int LOGOUT_REPLAY_TTL = 2 * self::LOGOUT_TOKEN_WINDOW;
 
     /** The parameters of an authorization response that may appear once only (RFC 6749 §3.1). */
     private const array SINGLE = ['iss', 'state', 'code', 'error'];
@@ -155,6 +176,7 @@ final class Authentication
         private readonly Discovery $discovery,
         private readonly SessionStore $sessions,
         private readonly AttemptStore $attempts,
+        private readonly ReplayCache $replays,
         private readonly ResponseFactoryInterface $responses,
         private readonly StreamFactoryInterface $streams,
         ?callable $onSignedIn = null,
@@ -322,6 +344,52 @@ final class Authentication
 
             return $tokens->accessToken;
         });
+    }
+
+    /**
+     * `POST {base}/backchannel-logout` (OpenID Connect Back-Channel Logout 1.0, §5.4): the issuer posts a logout
+     * token, `application/x-www-form-urlencoded`, as one `logout_token`. The token is checked as Back-Channel Logout
+     * §2.6 says (§7): `typ` `logout+jwt` when it has one; signed by the issuer's key named by `kid`, with that key's
+     * own algorithm; `iss` the issuer; `aud` this client; `iat` within five minutes of now, either way, and `exp`, when
+     * it has one, to come; the back-channel logout event; a `sid` or a `sub`; no `nonce`; and a `jti`, claimed once
+     * in the {@see ReplayCache} after every other check, so a forged token spends nothing.
+     *
+     * Then every session of its `sid` ends, or of its `sub` when it names no `sid`, and the answer is `200`. A token
+     * refused, or a request built wrong, ends nothing and answers `400` with `{"error":"invalid_request"}`; both are
+     * never cached (§2.8). A refusal is logged by its reason, never with the token.
+     *
+     * Example:
+     *
+     * ```php
+     * $response = $authentication->backChannelLogout($request);   // 200, or 400 for a token refused
+     * ```
+     *
+     * @throws RuntimeException when the session store or the replay cache cannot answer: nothing is accepted then
+     */
+    public function backChannelLogout(ServerRequestInterface $request): ResponseInterface
+    {
+        $type = strtolower(trim(explode(';', $request->getHeaderLine('Content-Type'))[0]));
+        $body = $request->getBody();
+        if ($body->isSeekable()) {
+            $body->rewind();
+        }
+        $tokens = $type === 'application/x-www-form-urlencoded'
+            ? self::form($body->getContents())['logout_token'] ?? []
+            : [];
+        if (count($tokens) !== 1 || $tokens[0] === '') {
+            return $this->logoutRefused('request');
+        }
+
+        $target = $this->logoutTarget($tokens[0]);
+        if (is_string($target)) {
+            return $this->logoutRefused($target);
+        }
+        [$by, $value] = $target;
+        $ended = $by === 'sid' ? $this->sessions->destroyBySid($value) : $this->sessions->destroyBySubject($value);
+        $this->http->logger()->info('A back-channel logout ended {count} session(s).', ['count' => $ended]);
+
+        return $this->responses->createResponse(StatusCodeInterface::STATUS_OK)
+            ->withHeader('Cache-Control', 'no-store');
     }
 
     /**
@@ -746,6 +814,91 @@ final class Authentication
     }
 
     /**
+     * Whose sessions a logout token ends, `['sid', $sid]` or `['sub', $sub]`, once it is checked as Back-Channel
+     * Logout §2.6 says; or why it is refused.
+     *
+     * @return array{'sid'|'sub', non-empty-string}|non-empty-string
+     * @throws RuntimeException when the replay cache cannot answer
+     */
+    private function logoutTarget(#[SensitiveParameter] string $token): array|string
+    {
+        try {
+            $document = $this->discovery->document();
+            // §2.6 steps 2 and 3: `typ`, when there is one, is `logout+jwt`; the issuer's key, with its algorithm.
+            $verified = Jws::verified($token, $this->discovery->keys(), ['logout+jwt'], true);
+        } catch (IssuerUnavailable) {
+            return 'issuer_unavailable';
+        }
+        if ($verified === null) {
+            return 'signature';
+        }
+        $claims = $verified[1];
+        $now = $this->http->now();
+        /** @var mixed $aud */
+        $aud = $claims['aud'] ?? null;
+        $audiences = is_string($aud) ? [$aud] : (is_array($aud) && array_is_list($aud) ? $aud : null);
+        $iat = $claims['iat'] ?? null;
+        $exp = $claims['exp'] ?? null;
+        /** @var mixed $events */
+        $events = $claims['events'] ?? null;
+        /** @var mixed $sid */
+        $sid = $claims['sid'] ?? null;
+        /** @var mixed $sub */
+        $sub = $claims['sub'] ?? null;
+        $jti = $claims['jti'] ?? null;
+
+        // §2.6 step 4, the ID token's rules that apply: iss, aud, iat, exp.
+        if (($claims['iss'] ?? null) !== $document->issuer) {
+            return 'issuer';
+        }
+        if ($audiences === null || !in_array($this->settings->clientId, $audiences, true)) {
+            return 'audience';
+        }
+        if (!is_int($iat) || abs($now - $iat) > self::LOGOUT_TOKEN_WINDOW) {
+            return 'iat';
+        }
+        if ($exp !== null && (!is_int($exp) || $now >= $exp + self::LEEWAY)) {
+            return 'exp';
+        }
+        // Steps 5 to 7: the event, as a JSON object; a sid or a sub; no nonce, so an ID token is never one.
+        if (!is_array($events) || !is_array($events[self::BACK_CHANNEL_LOGOUT_EVENT] ?? null)) {
+            return 'event';
+        }
+        $sid = is_string($sid) && $sid !== '' ? $sid : null;
+        $sub = is_string($sub) && $sub !== '' ? $sub : null;
+        if ($sid === null && $sub === null) {
+            return 'subject';
+        }
+        if (array_key_exists('nonce', $claims)) {
+            return 'nonce';
+        }
+        if (!is_string($jti) || $jti === '') {
+            return 'jti';
+        }
+        // Each token once, claimed after every other check, so a forged token spends nothing.
+        $seen = Base64Url::encode(hash('sha256', $document->issuer . ' ' . $jti, true));
+        if (!$this->replays->claim('logout:' . $seen, self::LOGOUT_REPLAY_TTL)) {
+            return 'replayed';
+        }
+
+        return $sid !== null ? ['sid', $sid] : ['sub', $sub];
+    }
+
+    /** `400` `invalid_request`, never cached (Back-Channel Logout §2.8); the reason logged, never the token. */
+    private function logoutRefused(string $reason): ResponseInterface
+    {
+        $this->http->logger()->info('A back-channel logout was refused: {reason}.', [
+            'reason' => $reason,
+            'code' => 'invalid_request',
+        ]);
+
+        return $this->responses->createResponse(StatusCodeInterface::STATUS_BAD_REQUEST)
+            ->withHeader('Content-Type', 'application/json')
+            ->withHeader('Cache-Control', 'no-store')
+            ->withBody($this->streams->createStream(json_encode(['error' => 'invalid_request'], JSON_THROW_ON_ERROR)));
+    }
+
+    /**
      * The form and headers that authenticate this client (RFC 6749 §2.3.1): the secret in `Authorization`, each
      * part form-encoded (`client_secret_basic`), or in the form (`client_secret_post`). With
      * `client_secret_basic`, \$withId keeps the `client_id` an authorization request carries anyway.
@@ -875,12 +1028,21 @@ final class Authentication
      */
     private static function query(ServerRequestInterface $request): array
     {
+        return self::form($request->getUri()->getQuery());
+    }
+
+    /**
+     * A query or an `application/x-www-form-urlencoded` body, every value of each name in order (`+` a space).
+     *
+     * @return array<string, list<string>>
+     */
+    private static function form(string $encoded): array
+    {
         $values = [];
-        $query = $request->getUri()->getQuery();
-        if ($query === '') {
+        if ($encoded === '') {
             return [];
         }
-        foreach (explode('&', $query) as $pair) {
+        foreach (explode('&', $encoded) as $pair) {
             if ($pair === '') {
                 continue;
             }

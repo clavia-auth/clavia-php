@@ -17,6 +17,7 @@ use Clavia\Sdk\Application\SessionKeys;
 use Clavia\Sdk\Application\Settings;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\Issuer;
+use Clavia\Sdk\Redis\RedisReplayCache;
 use Clavia\Sdk\Redis\RedisSessionStore;
 use Clavia\Sdk\Test\Unit\Application\FakeProvider;
 use Clavia\Sdk\Test\Unit\Fake\ArrayCache;
@@ -85,6 +86,7 @@ final readonly class RefreshingProvider implements ClientInterface
             new Discovery($issuer, new self($redis, $prefix), $factory, $factory, new ArrayCache()),
             new RedisSessionStore($redis, $prefix),
             InMemoryAttemptStore::forDevelopment(),
+            new RedisReplayCache($redis, $prefix),
             $factory,
             $factory,
         );
