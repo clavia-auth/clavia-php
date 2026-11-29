@@ -7,9 +7,9 @@ All notable changes to this package are recorded here. It follows
 
 ### Added
 
-- `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). A person can sign in and get a session;
-  reading it (`session()`, `accessToken()`, `RequireSession`), sign-out, back-channel logout and step-up arrive in the
-  next releases.
+- `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). A person can sign in, and the application
+  can read their session and call an API with a token that stays fresh; sign-out, back-channel logout and step-up
+  arrive in the next releases.
   - **`Authentication`**, with `beginSignIn()` and `completeSignIn()` (#19), PSR-7 in and out, as clavia's
     `docs/design/sdks.md` §5.1 says:
     - the sign-in makes a `state`, a `nonce` and a PKCE verifier (S256), keeps the attempt for ten minutes, sealed,
@@ -23,16 +23,34 @@ All notable changes to this package are recorded here. It follows
       `sub` must be the ID token's;
     - an `onSignedIn` hook gives the session's `data`, or refuses (`access_denied`); a `signInFailed` hook renders
       the page a refusal answers with, "Sign-in failed." by default;
-    - the session gets a new `Handle`, is sealed and indexed by `sid` and `sub`, and lasts the absolute lifetime
-      (until the idle lifetime arrives); `__Host-clavia_session` is set and the browser sent `303` to its return
-      path. The attempt cookie is deleted whatever happens.
+    - the session gets a new `Handle`, is sealed and indexed by `sid` and `sub`, and kept for the idle lifetime;
+      `__Host-clavia_session` is set for the absolute lifetime and the browser sent `303` to its return path. The
+      attempt cookie is deleted whatever happens.
+  - **`Authentication::session()` and `accessToken()`** (#20), as §5.2 says:
+    - `session()` gives a `CurrentSession`, the person, the scopes and the `data`, never a token, or null. A cookie
+      that is not a handle is no session, without asking the store, and neither is a record that does not open. A
+      session ends past its absolute lifetime however active, and after its idle lifetime unused; when it was last
+      seen is written back at most once a minute, and the store keeps it for its idle lifetime, never past its end;
+    - `accessToken()` refreshes the access token within a minute of its expiry (RFC 6749 §6), under the session's
+      lock: it reads the session again, refreshes only if it is still due, and saves. However many requests ask at
+      once, in however many processes, the refresh token is presented once and they all take the new token. The
+      handle never changes. A refresh token the issuer does not rotate is kept, and so are the ID token and scopes
+      it does not send again; a new ID token is checked as at sign-in and must name the same person (OpenID Connect
+      Core §12.2);
+    - an `invalid_grant` ends the session, and `accessToken()` gives null, so the person signs in again. Any other
+      failure throws `SignInRefused` (`provider_error` or `unreachable`) and keeps the session, since its refresh
+      token was not spent. A session without a refresh token ends with its access token.
+  - **`RequireSession`**, a PSR-15 middleware: the request goes on with its `CurrentSession` as the attribute
+    `RequireSession::ATTRIBUTE`, or the browser is sent `303` to `{base}/sign-in` with the page it asked for as
+    `return_to` (`/` when that is not a local path).
 
     The cookies are `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`; over `http://localhost` in
     development, the same without the prefix and `Secure`.
   - **`Settings`**, checked at start: the issuer, the client and its secret (`client_secret_basic` by default, or
     `client_secret_post`), `appUrl` (an https origin; plain http only to this machine, in development), the session
     keys, `withScopes()` (`openid profile email` by default, `openid` always), `withAudience()`,
-    `withAbsoluteLifetime()` (7 days by default, 5 minutes to 90 days) and `withBase()` (`/auth`).
+    `withAbsoluteLifetime()` (7 days by default, 5 minutes to 90 days), `withIdleLifetime()` (1 day by default, 1
+    minute to the absolute lifetime; left at its default, never longer than it) and `withBase()` (`/auth`).
     `Settings::fromEnvironment()` reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`, `CLAVIA_APP_URL`
     and `CLAVIA_SESSION_KEY`.
   - **`Routes`**, a PSR-15 handler serving `GET {base}/sign-in` and `GET {base}/callback`; any other path is a `404`,
@@ -67,6 +85,12 @@ All notable changes to this package are recorded here. It follows
     its own.
 
 ### Changed
+
+- **`IssuerUnavailable` carries the OAuth 2.0 `error` code of an error answer** (`errorCode`), when a form `POST` to the
+  issuer (the token, pushed authorization request and introspection endpoints) is answered `400` or `401` with one
+  (RFC 6749 §5.2). Nothing else of the body is read, never its `error_description`. The code is logged with the
+  endpoint, the problem and the status, so a refused client (`invalid_client`) is told from an outage, and kept in
+  `SignInRefused::$errorCode`.
 
 - **A route's `acr` and `max_age` no longer apply to a client acting as itself.** That is a token whose `sub` is its
   `client_id` (RFC 9068 §2.2), now `Api\AccessToken::$machine`. Such a token has no person to step up, so it was
