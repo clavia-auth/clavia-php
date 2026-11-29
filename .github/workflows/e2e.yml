@@ -51,9 +51,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Documentation alone (*.md) is read by no test: the steps below are skipped, and the job still reports.
+      - id: changes
+        uses: ./.github/actions/documentation-only
+
       # Only what the stack needs of clavia, at the release under test (main for edge): its scripts, the
       # production Caddyfile and scheduler, the image's build files (compose reads them; the image is run as it is).
       - name: Clavia's end-to-end stack
+        if: steps.changes.outputs.code == 'true'
         uses: actions/checkout@v7
         with:
           repository: clavia-auth/clavia
@@ -66,12 +71,15 @@ jobs:
 
       # A certificate for *.clavia.test from a CA made on this runner and trusted nowhere else.
       - name: Install mkcert
+        if: steps.changes.outputs.code == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mkcert
 
       - name: Start the stack
+        if: steps.changes.outputs.code == 'true'
         run: docker pull -q "${CLAVIA_E2E_IMAGE}" && clavia/test/e2e/up.sh
 
       - uses: shivammathur/setup-php@v2
+        if: steps.changes.outputs.code == 'true'
         with:
           php-version: '8.4'
           coverage: none
@@ -79,15 +87,17 @@ jobs:
           tools: composer:v2
 
       - name: Install the dependencies
+        if: steps.changes.outputs.code == 'true'
         run: composer update --no-interaction --no-progress
 
       - name: End to end
+        if: steps.changes.outputs.code == 'true'
         run: composer test-e2e
 
       - name: Server logs
-        if: failure()
+        if: failure() && steps.changes.outputs.code == 'true'
         run: docker compose -f clavia/test/e2e/compose.yaml logs --no-color
 
       - name: Stop the stack
-        if: always()
+        if: always() && steps.changes.outputs.code == 'true'
         run: clavia/test/e2e/down.sh
