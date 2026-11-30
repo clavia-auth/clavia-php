@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Clavia\Sdk\Conformance;
 
 use Clavia\Sdk\Application\SessionKeys;
+use Clavia\Sdk\KeySet;
 use Fig\Http\Message\RequestMethodInterface;
 use Fig\Http\Message\StatusCodeInterface;
 use GuzzleHttp\Client;
@@ -20,6 +21,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Psr7\UriResolver;
 use GuzzleHttp\Psr7\Utils;
 use JsonException;
+use Redis;
 use RuntimeException;
 use Throwable;
 
@@ -58,6 +60,7 @@ use function proc_get_status;
 use function proc_open;
 use function proc_terminate;
 use function random_bytes;
+use function sleep;
 use function sprintf;
 use function str_contains;
 use function str_starts_with;
@@ -96,6 +99,9 @@ final class Harness
     public const string CLIENT_ID = 'clavia-php-rp';
 
     private const string SUITE = 'https://suite.clavia.test';
+
+    /** Where examples/app/RedisCache.php keeps the SDK's cache (its default prefix). */
+    private const string CACHE_PREFIX = 'clavia-example:cache:';
 
     /** The plans the SDK is certified against, with the variants each needs, and whether the module signs out. */
     private const array STATIC = ['client_registration' => 'static_client', 'request_type' => 'plain_http_request'];
@@ -306,6 +312,7 @@ final class Harness
             'plan' => $plan,
         ] + ($variant === null ? [] : ['variant' => self::json($variant, false)])));
         $id = self::text($runner, 'id');
+        $this->forgetTheIssuer();
         $info = $this->waitFor($id, ['WAITING', 'FINISHED'], 60);
         if (($info['status'] ?? null) === 'WAITING') {
             $finished = fn (): bool => ($this->api(RequestMethodInterface::METHOD_GET, 'api/info/' . $id)['status']
@@ -341,9 +348,9 @@ final class Harness
      * has rotated its key; for the logout plan, the application's sign-out, after which the suite posts its logout
      * token.
      *
-     * The application keeps no key between requests (examples/app gives the SDK no PSR-16 cache), so the second
-     * sign-in of a key rotation needs no wait, where `@clavia-auth/core`'s harness waits out its minute between key
-     * fetches.
+     * The application keeps the issuer's keys between requests (examples/app gives the SDK a PSR-16 cache in Redis,
+     * so a back-channel logout is checked without calling the issuer), so the second sign-in of a key rotation waits
+     * out the minute between key fetches ({@see KeySet::REFETCH_SECONDS}), as `@clavia-auth/core`'s harness does.
      *
      * @param callable(): bool $finished
      */
@@ -354,6 +361,7 @@ final class Harness
             return;
         }
         if (str_contains($test, 'signing-key-rotation') && !$finished()) {
+            sleep(KeySet::REFETCH_SECONDS + 1);
             $this->log('  signing in again after the issuer\'s key rotation');
             $this->signIn($browser, $finished);
         }
@@ -617,6 +625,26 @@ final class Harness
             usleep(50_000);
         }
         throw new RuntimeException(sprintf('The example application is not listening on %d.', $this->applicationPort));
+    }
+
+    /**
+     * Each module is an issuer of its own at the same URL, with keys of its own: what the application holds of the
+     * last one (its document and keys, in the SDK's cache in Redis) is forgotten, as a relying party started afresh
+     * would hold nothing. Sessions, attempts and logout tokens seen are left: they are the module's to judge.
+     */
+    private function forgetTheIssuer(): void
+    {
+        $redis = new Redis();
+        $redis->connect('127.0.0.1', $this->redisPort, 2.0);
+        $iterator = null;
+        do {
+            /** @var list<string>|false $keys */
+            $keys = $redis->scan($iterator, self::CACHE_PREFIX . '*', 100);
+            if (is_array($keys) && $keys !== []) {
+                $redis->del($keys);
+            }
+        } while ($iterator > 0);
+        $redis->close();
     }
 
     private function stopApplication(): void
