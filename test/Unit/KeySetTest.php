@@ -270,6 +270,62 @@ final class KeySetTest extends TestCase
         self::assertSame(2, $this->http->sent(self::JWKS));
     }
 
+    public function testKnownKeysAreUsedWithinTheHour(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+        $keys = $this->keys();
+        $keys->key('a');
+        $this->clock->advance(KeySet::KNOWN_SECONDS - 1);
+
+        self::assertSame('a', $keys->known()->key('a')?->get('kid'));
+        self::assertSame('a', $keys->known()->onlyKeyFor('ES256')?->get('kid'));
+        self::assertSame(1, $this->http->sent(self::JWKS));
+        self::assertSame(1, $this->http->sent(self::WELL_KNOWN));
+
+        // The set itself still fetches a stale set again.
+        $keys->key('a');
+        self::assertSame(2, $this->http->sent(self::JWKS));
+    }
+
+    public function testKnownKeysFetchAKeyNoneHeldIsAtMostOnceAMinute(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('old')]]),
+            $this->http->json(['keys' => [self::key('old'), self::key('new')]]),
+        );
+        $known = $this->keys()->known();
+        $known->key('old');
+
+        self::assertNull($known->key('new'));
+        self::assertSame(1, $this->http->sent(self::JWKS));
+
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+        self::assertSame('new', $known->key('new')?->get('kid'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
+    }
+
+    public function testKnownKeysWithNothingHeldFetchTheSet(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+
+        self::assertSame('a', $this->keys()->known()->key('a')?->get('kid'));
+        self::assertSame(1, $this->http->sent(self::JWKS));
+    }
+
+    public function testKnownKeysAreFetchedAgainPastAnHour(): void
+    {
+        // An hour, not the day kept for outages: a key the issuer withdrew is not trusted for a day.
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
+        $keys = $this->keys();
+        $keys->key('a');
+        $this->clock->advance(KeySet::KNOWN_SECONDS);
+
+        $keys->known()->key('a');
+
+        self::assertSame(2, $this->http->sent(self::JWKS));
+    }
+
     public function testARedirectFromTheKeysIsAFailure(): void
     {
         $this->http->answer(

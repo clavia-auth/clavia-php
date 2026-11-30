@@ -58,9 +58,14 @@ All notable changes to this package are recorded here. It follows
   - **`Authentication::backChannelLogout()`** (#22), as §5.4 says: `POST {base}/backchannel-logout` takes the logout
     token the issuer posts whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning), and
     ends every session of its `sid`, or of its `sub` when it names no `sid`. The token is checked as OpenID Connect
-    Back-Channel Logout 1.0 §2.6 says: `typ` `logout+jwt` when it has one; the issuer's key by `kid` (or its only key for
-    the token's algorithm, as for an ID token), with that key's own algorithm; `iss`; `aud` this client; `iat` within five minutes either way, and `exp` when it has one; the
-    back-channel logout event; a `sid` or a `sub`; no `nonce`; and its `jti` claimed once, after every other check.
+    Back-Channel Logout 1.0 §2.6 says: `typ` `logout+jwt` when it has one; the issuer's key by `kid` (or its only key
+    for the token's algorithm, as for an ID token), with that key's own algorithm; `iss`; `aud` this client; `iat`
+    within five minutes either way, and `exp` when it has one; the back-channel logout event; a `sid` or a `sub`; no
+    `nonce`; and its `jti` claimed once, after every other check. The check calls the issuer only for a key none of
+    those held is (#52): `iss` is compared with the configured issuer, and the keys are those already held, fetched
+    again past an hour (`KeySet::KNOWN_SECONDS`) rather than five minutes. An issuer may post the token and answer nothing else until it is answered,
+    as the OpenID Foundation's suite does. Give `Discovery` a PSR-16 cache your processes share, so the keys a sign-in
+    read are held when the logout comes.
     It answers `200`, or `400` `{"error":"invalid_request"}` for a token refused or a request that is not one form
     with one `logout_token`, never cached (§2.8); a refusal is logged by its reason, never with the token. Register
     `{appUrl}{base}/backchannel-logout` as the client's back-channel logout URI. `Authentication` now takes a

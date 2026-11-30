@@ -1119,12 +1119,16 @@ final class Authentication
      */
     private function logoutTarget(#[SensitiveParameter] string $token): array|string
     {
+        // No call to the issuer while the token is checked (clavia-auth/clavia-php#52): an issuer may post it and
+        // answer nothing else until it is answered (§2.5; the OpenID Foundation's suite does). The issuer is the
+        // configured one, which discovery must name exactly (OpenID Connect Discovery §4.3), and the keys those already
+        // held, fetched only for one they lack.
+        $issuer = $this->discovery->issuer()->url;
         try {
-            $document = $this->discovery->document();
             // §2.6 steps 2 and 3: `typ`, when there is one, is `logout+jwt`; the issuer's key, with its algorithm.
             $verified = Jws::verified(
                 $token,
-                $this->discovery->keys(),
+                $this->discovery->keys()->known(),
                 ['logout+jwt'],
                 untyped: true,
                 unnamedKey: true,
@@ -1151,7 +1155,7 @@ final class Authentication
         $jti = $claims['jti'] ?? null;
 
         // §2.6 step 4, the ID token's rules that apply: iss, aud, iat, exp.
-        if (($claims['iss'] ?? null) !== $document->issuer) {
+        if (($claims['iss'] ?? null) !== $issuer) {
             return 'issuer';
         }
         if ($audiences === null || !in_array($this->settings->clientId, $audiences, true)) {
@@ -1182,7 +1186,7 @@ final class Authentication
         // as it could still be accepted, counted from its own iat (until LOGOUT_TOKEN_WINDOW past it, which may be
         // ahead of now), with the leeway again for processes whose clocks differ, and a second for a cache that
         // counts whole seconds: a token dated ahead is never accepted again the moment its claim expires.
-        $seen = Base64Url::encode(hash('sha256', $document->issuer . ' ' . $jti, true));
+        $seen = Base64Url::encode(hash('sha256', $issuer . ' ' . $jti, true));
         $ttl = max(1, $iat + self::LOGOUT_TOKEN_WINDOW - $now) + self::LEEWAY + 1;
         if (!$this->replays->claim('logout:' . $seen, $ttl)) {
             return 'replayed';

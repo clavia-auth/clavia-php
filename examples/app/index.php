@@ -25,6 +25,7 @@ use Clavia\Sdk\Application\StepUpRequired;
 use Clavia\Sdk\ClaviaError;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\Environment;
+use Clavia\Example\RedisCache;
 use Clavia\Sdk\Redis\RedisAttemptStore;
 use Clavia\Sdk\Redis\RedisReplayCache;
 use Clavia\Sdk\Redis\RedisSessionStore;
@@ -40,6 +41,8 @@ use Psr\Http\Server\RequestHandlerInterface;
 use Psr\Log\AbstractLogger;
 
 require __DIR__ . '/../../vendor/autoload.php';
+require __DIR__ . '/InvalidCacheKey.php';
+require __DIR__ . '/RedisCache.php';
 
 /** A setting examples/app/README.md lists, or null. */
 $optional = static function (string $name): ?string {
@@ -92,14 +95,23 @@ if ($connectTo !== null) {
     $options['verify'] = $setting('CLAVIA_EXAMPLE_CA');
     $options['curl'] = [CURLOPT_CONNECT_TO => [$host . ':443:' . $connectTo]];
 }
-$discovery = new Discovery($settings->issuer, new Client($options), $factory, $factory, logger: $logger);
-
-// Sessions, sign-in attempts and the logout tokens already seen, in the Redis every process of the application
-// shares: PHP's built-in server runs this file afresh for each request, and a refresh is serialised across
-// processes by the session store's lock.
+// Sessions, sign-in attempts, the logout tokens already seen and the issuer's document and keys, in the Redis every
+// process of the application shares: PHP's built-in server runs this file afresh for each request, and a refresh is
+// serialised across processes by the session store's lock.
 [$redisHost, $redisPort] = explode(':', $setting('CLAVIA_EXAMPLE_REDIS'), 2) + [1 => '6379'];
 $redis = new Redis();
 $redis->connect($redisHost, (int) $redisPort, 2.0);
+
+// The keys a sign-in read are held for the back-channel logout that follows in another process: the logout token is
+// checked against them, without calling an issuer that may answer nothing else until it is answered.
+$discovery = new Discovery(
+    $settings->issuer,
+    new Client($options),
+    $factory,
+    $factory,
+    new RedisCache($redis),
+    logger: $logger,
+);
 
 $authentication = new Authentication(
     $settings,

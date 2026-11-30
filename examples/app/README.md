@@ -2,7 +2,8 @@
 
 A server-rendered application signing people in with Clavia through `Clavia\Sdk\Application`, on PHP's built-in
 server and no framework: sessions in Redis (`Clavia\Sdk\Redis`), Guzzle as the PSR-18 client, Nyholm's PSR-7 and
-PSR-17 implementation. All of it is in one file, [`index.php`](index.php).
+PSR-17 implementation. All of it is in [`index.php`](index.php), and a small PSR-16 cache in Redis,
+[`RedisCache.php`](RedisCache.php).
 
 | Route        | What                                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------------------- |
@@ -49,7 +50,7 @@ speak: in production the web server in front of the application terminates TLS. 
 | `CLAVIA_APP_URL`                                 | The application's origin; plain http only on this machine, in development            |
 | `CLAVIA_SESSION_KEY`                             | 32 bytes, base64url; several, separated by commas, rotate them (the first seals)     |
 | `CLAVIA_ENVIRONMENT`                             | `development` to serve over plain http on this machine; production (https) otherwise |
-| `CLAVIA_EXAMPLE_REDIS`                           | `host:port` of the Redis sessions, sign-in attempts and logout tokens are kept in, shared by every process |
+| `CLAVIA_EXAMPLE_REDIS`                           | `host:port` of the Redis sessions, sign-in attempts, logout tokens and the issuer's keys are kept in, shared by every process |
 | `CLAVIA_AUDIENCE`                                | The one API the session's access token is for, if any                                |
 | `CLAVIA_SCOPES`                                  | What to ask for, space-separated; `openid profile email` by default                  |
 | `CLAVIA_EXAMPLE_API`                             | The URL `/api` calls with the session's access token                                 |
@@ -58,6 +59,8 @@ speak: in production the web server in front of the application terminates TLS. 
 
 PHP's built-in server runs `index.php` afresh for each request, in as many processes as `PHP_CLI_SERVER_WORKERS`
 says: everything a request leaves for the next is in Redis, and a refresh is serialised across processes by the
-session store's lock, so a refresh token is presented once however many requests find it due. The example gives the
-SDK no PSR-16 cache, so it fetches the issuer's discovery document and keys on each request; an application gives it
-a cache its processes share (Redis, APCu), and the issuer is asked once.
+session store's lock, so a refresh token is presented once however many requests find it due. The SDK's PSR-16 cache is
+in Redis too, so the issuer's discovery document and keys are fetched once for every process. A back-channel logout
+needs it: the token is checked against the keys a sign-in read, without calling an issuer that may answer nothing else
+until the logout is answered (the OpenID Foundation's suite does). An application passes its own PSR-16 cache, shared
+by its processes (Symfony's or Laminas' over Redis or APCu); `RedisCache` is only enough for this example.

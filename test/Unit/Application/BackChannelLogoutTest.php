@@ -332,15 +332,66 @@ final class BackChannelLogoutTest extends TestCase
 
     public function testATokenNamingNoKeyIsRefusedWhenSeveralKeysAreForItsAlgorithm(): void
     {
-        $session = $this->signIn();
         $keys = Tokens::keys();
         $this->provider->jwks = ['keys' => [$keys->ec->toPublic()->all(), $keys->foreign->toPublic()->all()]];
-        // The set read at sign-in holds one key for ES256: the new one is read once that one is stale.
-        $this->clock->advance(KeySet::FRESH_SECONDS);
+        $session = $this->signIn();
 
         $this->assertInvalidRequest($this->logout([], ['kid' => null]));
         self::assertTrue($this->signedIn($session));
         self::assertSame('signature', $this->loggedReason());
+    }
+
+    // The issuer is never called while a token is checked, once its keys are held (#52): an issuer may post the token
+    // and answer nothing else until it is answered, as the OpenID Foundation's suite does.
+
+    public function testATokenIsCheckedWithoutCallingTheIssuerOnceItsKeysAreHeld(): void
+    {
+        $session = $this->signIn();
+        $discovery = $this->provider->sent(FakeProvider::DISCOVERY);
+        $keys = $this->provider->sent(FakeProvider::JWKS);
+        // Past discovery's max-age and the set's freshness, within the hour known keys are used.
+        $this->clock->advance(KeySet::KNOWN_SECONDS - 1);
+
+        self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout()->getStatusCode());
+        self::assertFalse($this->signedIn($session));
+        self::assertSame($discovery, $this->provider->sent(FakeProvider::DISCOVERY));
+        self::assertSame($keys, $this->provider->sent(FakeProvider::JWKS));
+    }
+
+    public function testABadTokenIsRefusedForItsOwnReasonWithoutCallingTheIssuer(): void
+    {
+        $this->signIn();
+        $calls = count($this->provider->requests);
+        $this->clock->advance(KeySet::KNOWN_SECONDS - 1);
+
+        $this->assertInvalidRequest($this->logout(['iss' => 'https://evil.example.test']));
+        self::assertSame('issuer', $this->loggedReason());
+        self::assertCount($calls, $this->provider->requests);
+    }
+
+    public function testAKeyNoneHeldIsFetchedAtMostOnceAMinute(): void
+    {
+        $this->signIn();
+        $keys = Tokens::keys();
+        $this->provider->jwks = ['keys' => [
+            ...Tokens::keys()->jwks()['keys'],
+            $keys->foreign->toPublic()->all(),
+        ]];
+        $fetched = $this->provider->sent(FakeProvider::JWKS);
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+
+        $response = $this->logout([], ['kid' => 'foreign'], 'foreign');
+
+        self::assertSame(StatusCodeInterface::STATUS_OK, $response->getStatusCode());
+        self::assertSame($fetched + 1, $this->provider->sent(FakeProvider::JWKS));
+    }
+
+    public function testAFirstTokenWithNothingHeldFetchesTheKeys(): void
+    {
+        $response = $this->logout();
+
+        self::assertSame(StatusCodeInterface::STATUS_OK, $response->getStatusCode());
+        self::assertSame(1, $this->provider->sent(FakeProvider::JWKS));
     }
 
     public function testItAcceptsATokenOnceTheSameJtiAgainIsRefused(): void
