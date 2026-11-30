@@ -73,6 +73,7 @@ final class SettingsTest extends TestCase
         self::assertSame('https://app.example.test/', $settings->signedOutUrl());
         self::assertSame(ClientAuthentication::ClientSecretBasic, $settings->clientAuthentication);
         self::assertTrue($settings->secureCookies());
+        self::assertSame('RS256', $settings->idTokenSigningAlgorithm);
     }
 
     public function testAPortIsKept(): void
@@ -221,6 +222,30 @@ final class SettingsTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
 
         self::settings()->withAudience('');
+    }
+
+    public function testTheIdTokenSigningAlgorithmIsOneTheSdkVerifies(): void
+    {
+        self::assertSame('ES256', self::settings()->withIdTokenSigningAlgorithm('ES256')->idTokenSigningAlgorithm);
+        self::assertSame('EdDSA', self::settings()->withIdTokenSigningAlgorithm('EdDSA')->idTokenSigningAlgorithm);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function refusedAlgorithms(): iterable
+    {
+        yield 'no signature' => ['none'];
+        yield 'a shared secret' => ['HS256'];
+        yield 'one the SDK does not verify' => ['ES256K'];
+        yield 'another case' => ['rs256'];
+        yield 'empty' => [''];
+    }
+
+    #[DataProvider('refusedAlgorithms')]
+    public function testAnyOtherIdTokenSigningAlgorithmIsRefused(string $algorithm): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        self::settings()->withIdTokenSigningAlgorithm($algorithm);
     }
 
     public function testFromEnvironmentReadsTheClaviaVariables(): void

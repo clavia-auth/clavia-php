@@ -55,6 +55,7 @@ speak: in production the web server in front of the application terminates TLS. 
 | `CLAVIA_SCOPES`                                  | What to ask for, space-separated; `openid profile email` by default                  |
 | `CLAVIA_EXAMPLE_API`                             | The URL `/api` calls with the session's access token                                 |
 | `CLAVIA_DPOP`                                    | `1` for DPoP: a client registered with `dpop_bound_access_tokens` needs it           |
+| `CLAVIA_ID_TOKEN_SIGNING_ALG`                    | The client's registered `id_token_signed_response_alg`; `RS256` by default           |
 | `CLAVIA_EXAMPLE_CONNECT_TO`, `CLAVIA_EXAMPLE_CA` | For the end-to-end tests: Clavia's names reached at `address:port`, trusting this CA |
 
 PHP's built-in server runs `index.php` afresh for each request, in as many processes as `PHP_CLI_SERVER_WORKERS`

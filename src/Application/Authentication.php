@@ -567,10 +567,10 @@ final class Authentication
      * `POST {base}/backchannel-logout` (OpenID Connect Back-Channel Logout 1.0, §5.4): the issuer posts a logout
      * token, `application/x-www-form-urlencoded`, as one `logout_token`. The token is checked as Back-Channel Logout
      * §2.6 says (§7): `typ` `logout+jwt` when it has one; signed by the issuer's key named by `kid` (or its only key
-     * for the token's algorithm, when the token names none), with that key's own algorithm; `iss` the issuer; `aud`
-     * this client; `iat` within five minutes of now, either way, and `exp`, when it has one, to come; the back-channel
-     * logout event; a `sid` or a `sub`; no `nonce`; and a `jti`, claimed once in the {@see ReplayCache} after every
-     * other check, so a forged token spends nothing.
+     * for the token's algorithm, when the token names none), in the client's registered algorithm, which must be that
+     * key's own; `iss` the issuer; `aud` this client; `iat` within five minutes of now, either way, and `exp`, when it
+     * has one, to come; the back-channel logout event; a `sid` or a `sub`; no `nonce`; and a `jti`, claimed once in the
+     * {@see ReplayCache} after every other check, so a forged token spends nothing.
      *
      * Then every session of its `sid` ends, or of its `sub` when it names no `sid`, and the answer is `200`. A token
      * refused, or a request built wrong, ends nothing and answers `400` with `{"error":"invalid_request"}`; both are
@@ -818,6 +818,18 @@ final class Authentication
     {
         $document = $this->document();
         $endpoint = $document->endpoint(self::AUTHORIZATION) ?? throw self::providerError();
+        // The issuer would sign the ID token with another algorithm, which the callback refuses: refused now, before
+        // the browser goes there (OpenID Connect Discovery §3, `id_token_signing_alg_values_supported`).
+        /** @var mixed $advertised */
+        $advertised = $document->metadata['id_token_signing_alg_values_supported'] ?? null;
+        if (is_array($advertised) && !in_array($this->settings->idTokenSigningAlgorithm, $advertised, true)) {
+            $this->http->logger()->warning(
+                'The issuer does not advertise the ID token signing algorithm the client is registered with: {alg}.',
+                ['alg' => $this->settings->idTokenSigningAlgorithm],
+            );
+
+            throw self::providerError();
+        }
         $parameters = [
             'client_id' => $this->settings->clientId,
             'response_type' => 'code',
@@ -991,10 +1003,11 @@ final class Authentication
     /**
      * The ID token's claims, once it is checked as OpenID Connect Core §3.1.3.7 says: signed by the issuer's key named
      * by `kid`, or by its only key for the token's algorithm when the token names none (§10.1: a `kid` is required
-     * where several keys could be meant), with that key's own algorithm (one discovery advertises, when it lists them),
-     * typed `JWT` or not at all; `iss` exactly the issuer; `aud` naming this client, and `azp` this client when there
-     * are several audiences or an `azp` at all; `exp` to come and `iat` past, within the leeway; and the attempt's
-     * `nonce`, when \$expectedNonce names one (a refreshed ID token answers no authorization request, §12.2).
+     * where several keys could be meant), in the algorithm the client is registered with (step 7, {@see
+     * Settings::withIdTokenSigningAlgorithm()}), which must be that key's own, typed `JWT` or not at all; `iss` exactly
+     * the issuer; `aud` naming this client, and `azp` this client when there are several audiences or an `azp` at all;
+     * `exp` to come and `iat` past, within the leeway; and the attempt's `nonce`, when \$expectedNonce names one (a
+     * refreshed ID token answers no authorization request, §12.2).
      *
      * @return array<string, mixed> with `sub` a non-empty string
      * @throws SignInRefused
@@ -1011,17 +1024,13 @@ final class Authentication
                 ['jwt'],
                 untyped: true,
                 unnamedKey: true,
+                algorithm: $this->settings->idTokenSigningAlgorithm,
             ),
         );
         if ($verified === null) {
             throw self::providerError();
         }
-        [$header, $claims] = $verified;
-        /** @var mixed $advertised */
-        $advertised = $document->metadata['id_token_signing_alg_values_supported'] ?? null;
-        if (is_array($advertised) && !in_array($header['alg'] ?? null, $advertised, true)) {
-            throw self::providerError();
-        }
+        $claims = $verified[1];
 
         $clientId = $this->settings->clientId;
         $now = $this->http->now();
@@ -1132,6 +1141,8 @@ final class Authentication
                 ['logout+jwt'],
                 untyped: true,
                 unnamedKey: true,
+                // Signed as an ID token is (§2.4): with the algorithm the client is registered with.
+                algorithm: $this->settings->idTokenSigningAlgorithm,
             );
         } catch (IssuerUnavailable) {
             return 'issuer_unavailable';

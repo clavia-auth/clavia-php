@@ -725,7 +725,9 @@ final class SignInTest extends TestCase
         yield 'a kid the issuer never published' => [['header' => ['kid' => 'another-key']]];
         yield 'a header naming another algorithm than the key\'s' => [['signedWith' => 'pss']];
         yield 'an HMAC algorithm' => [['signedWith' => 'hmac']];
-        yield 'an algorithm discovery does not advertise' => [['signedWith' => 'rsa']];
+        yield 'an algorithm the issuer\'s keys are for, but not the client\'s (its EC key, ES256)' => [
+            ['signedWith' => 'ec'],
+        ];
         yield 'the type of an access token' => [['header' => ['typ' => 'at+jwt']]];
         yield 'the type of a logout token' => [['header' => ['typ' => 'logout+jwt']]];
     }
@@ -771,7 +773,7 @@ final class SignInTest extends TestCase
     public function testAnIdTokenNamingNoKeyIsVerifiedByTheIssuersOnlyKey(): void
     {
         // OpenID Connect Core §10.1: a kid is required only of a set holding several keys.
-        $this->provider->jwks = ['keys' => [Tokens::keys()->ec->toPublic()->all()]];
+        $this->provider->jwks = ['keys' => [Tokens::keys()->rsa->toPublic()->all()]];
         $this->provider->idToken = ['header' => ['kid' => null]];
 
         self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
@@ -779,7 +781,7 @@ final class SignInTest extends TestCase
 
     public function testAnIdTokenNamingNoKeyIsVerifiedByTheOnlyKeyForItsAlgorithm(): void
     {
-        // The issuer publishes an EC key and an RSA key: only one is for ES256.
+        // The issuer publishes an EC key and an RSA key: only one is for RS256.
         $this->provider->idToken = ['header' => ['kid' => null]];
 
         self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
@@ -787,8 +789,8 @@ final class SignInTest extends TestCase
 
     public function testAnIdTokenNamingNoKeyIsRefusedWhenSeveralKeysAreForItsAlgorithm(): void
     {
-        $keys = Tokens::keys();
-        $this->provider->jwks = ['keys' => [$keys->ec->toPublic()->all(), $keys->foreign->toPublic()->all()]];
+        $rsa = Tokens::keys()->rsa->toPublic()->all();
+        $this->provider->jwks = ['keys' => [$rsa, ['kid' => 'rsa-2'] + $rsa]];
         $this->provider->idToken = ['header' => ['kid' => null]];
 
         $this->assertRefused($this->signIn(), StatusCodeInterface::STATUS_BAD_GATEWAY);
@@ -803,6 +805,39 @@ final class SignInTest extends TestCase
         $this->provider->idToken = ['header' => ['kid' => null], 'signedWith' => 'pss'];
 
         $this->assertRefused($this->signIn(), StatusCodeInterface::STATUS_BAD_GATEWAY);
+    }
+
+    // The client's registered algorithm (#55): OpenID Connect Core §3.1.3.7 step 7.
+
+    public function testAnIdTokenInTheAlgorithmTheClientIsRegisteredWithIsTaken(): void
+    {
+        $this->configure(static fn (Settings $settings): Settings => $settings->withIdTokenSigningAlgorithm('ES256'));
+        $this->provider->idToken = ['signedWith' => 'ec'];
+
+        self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
+    }
+
+    public function testAnIdTokenInTheDefaultAlgorithmIsRefusedOnceTheClientIsRegisteredWithAnother(): void
+    {
+        $this->configure(static fn (Settings $settings): Settings => $settings->withIdTokenSigningAlgorithm('ES256'));
+
+        $this->assertRefused($this->signIn(), StatusCodeInterface::STATUS_BAD_GATEWAY);
+        self::assertSame(0, $this->provider->sent(FakeProvider::USERINFO));
+    }
+
+    public function testASignInDoesNotBeginWhenDiscoveryDoesNotAdvertiseTheClientsAlgorithm(): void
+    {
+        $this->provider->discovery = ['id_token_signing_alg_values_supported' => ['ES256']];
+
+        $response = $this->routes->handle($this->get(self::APP . '/auth/sign-in'));
+
+        $this->assertRefused($response, StatusCodeInterface::STATUS_BAD_GATEWAY);
+        self::assertSame(0, $this->provider->sent(FakeProvider::PAR));
+        $warned = array_filter(
+            $this->logger->lines,
+            static fn (array $line): bool => str_contains($line['message'], 'does not advertise the ID token signing'),
+        );
+        self::assertCount(1, $warned);
     }
 
     public function testItRefusesUserinfoAboutSomeoneElse(): void

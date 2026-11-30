@@ -13,6 +13,7 @@ namespace Clavia\Sdk\Application;
 
 use Clavia\Sdk\ClientAuthentication;
 use Clavia\Sdk\Environment;
+use Clavia\Sdk\Internal\Jws;
 use Clavia\Sdk\Issuer;
 use InvalidArgumentException;
 use SensitiveParameter;
@@ -20,6 +21,8 @@ use SensitiveParameter;
 use function array_unique;
 use function array_values;
 use function getenv;
+use function implode;
+use function in_array;
 use function is_array;
 use function is_string;
 use function min;
@@ -101,6 +104,12 @@ final readonly class Settings
 
     public const string DEFAULT_SIGNED_OUT_PATH = '/';
 
+    /**
+     * The algorithm the client's ID tokens are signed with unless it is registered otherwise: OpenID Connect Dynamic
+     * Client Registration's default for `id_token_signed_response_alg` (§2), and what Clavia signs with.
+     */
+    public const string DEFAULT_ID_TOKEN_SIGNING_ALGORITHM = 'RS256';
+
     /** An OAuth 2.0 scope token (RFC 6749 §3.3). */
     private const string SCOPE = '/^[\x21\x23-\x5B\x5D-\x7E]+$/D';
 
@@ -125,6 +134,7 @@ final readonly class Settings
         private ?int $idle,
         public string $signedOutPath,
         public bool $dpop,
+        public string $idTokenSigningAlgorithm,
     ) {
         $this->idleLifetime = $idle ?? min(self::DEFAULT_IDLE_LIFETIME, $absoluteLifetime);
     }
@@ -162,6 +172,7 @@ final readonly class Settings
             null,
             self::DEFAULT_SIGNED_OUT_PATH,
             false,
+            self::DEFAULT_ID_TOKEN_SIGNING_ALGORITHM,
         );
     }
 
@@ -301,6 +312,27 @@ final readonly class Settings
     }
 
     /**
+     * The algorithm the client is registered to have its ID tokens signed with (Registration's
+     * `id_token_signed_response_alg`), `RS256` by default. ID tokens are held to it (OpenID Connect Core §3.1.3.7
+     * step 7), and so are logout tokens, which are signed as ID tokens are (Back-Channel Logout 1.0 §2.4): a token in
+     * any other algorithm is refused, even when one of the issuer's keys is for it. A sign-in begins only when
+     * discovery advertises it, when it lists any (`id_token_signing_alg_values_supported`).
+     *
+     * @throws InvalidArgumentException when \$algorithm is not a key-pair algorithm the SDK verifies: never `none`,
+     *         never a shared secret (`HS256`)
+     */
+    public function withIdTokenSigningAlgorithm(string $algorithm): self
+    {
+        if (!in_array($algorithm, Jws::ALGORITHMS, true)) {
+            throw new InvalidArgumentException(
+                'The ID token signing algorithm is one of ' . implode(', ', Jws::ALGORITHMS) . '.',
+            );
+        }
+
+        return $this->with(idTokenSigningAlgorithm: $algorithm);
+    }
+
+    /**
      * Where the issuer sends the browser once signed out there too: `{appUrl}{signedOutPath}`, the
      * `post_logout_redirect_uri` to register as the client's.
      */
@@ -349,6 +381,7 @@ final readonly class Settings
             'base' => $this->base,
             'signedOutPath' => $this->signedOutPath,
             'dpop' => $this->dpop,
+            'idTokenSigningAlgorithm' => $this->idTokenSigningAlgorithm,
         ];
     }
 
@@ -361,6 +394,7 @@ final readonly class Settings
         ?int $idle = null,
         ?string $signedOutPath = null,
         ?bool $dpop = null,
+        ?string $idTokenSigningAlgorithm = null,
     ): self {
         return new self(
             $this->issuer,
@@ -376,6 +410,7 @@ final readonly class Settings
             $idle ?? $this->idle,
             $signedOutPath ?? $this->signedOutPath,
             $dpop ?? $this->dpop,
+            $idTokenSigningAlgorithm ?? $this->idTokenSigningAlgorithm,
         );
     }
 

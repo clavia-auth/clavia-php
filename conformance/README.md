@@ -65,7 +65,7 @@ for each failure), `report.md` (the differences), `run.log` (what the relying pa
 | ---------------------- | ------- | -------------------------------------------------------------- |
 | Basic RP               | 14      | 13 passed, 1 skipped                                           |
 | Config RP              | 6       | 4 passed, 1 skipped, 1 failed (accepted, as the core's)        |
-| Back-Channel RP logout | 8       | 7 passed, each for its own reason, 1 failed: #55              |
+| Back-Channel RP logout | 8       | 8 passed, each for its own reason                              |
 
 **What the SDK refuses, and passes for.** These modules hand it an ID token it must refuse, and it does, before
 going on; the application logs "A sign-in was refused" with `provider_error` and answers its sign-in-failed page:
@@ -106,20 +106,19 @@ the SDK verifies the token with the one key whose own algorithm is `RS256` (clav
 - **Pinned to its reason:** `{"result": "FAILED", "reason": "Illegal test state change: FINISHED -> RUNNING"}`, so
   the run fails if the module passes, or fails for any other reason.
 
-**Back-Channel RP logout: seven passes, one failure, clavia-auth/clavia-php#55.**
+**Back-Channel RP logout: every module passes, each for its own reason.**
 
 - **A logout token is checked without calling the issuer** (#52). The suite posts the logout token and answers
   nothing else for that test until the relying party has answered. The SDK compares `iss` with the configured issuer
   and checks the signature with the keys it already holds, from the example's cache in Redis, where the sign-in left
   them. The issuer is asked only for a key none of those is, and the keys are fetched again after an hour.
 - **`oidcc-client-test-rp-backchannel-rpinitlogout` passes:** its good token ends the session (`200`).
-- **Six bad tokens are refused for what is wrong with them**, each logged by its reason: `alg: none` (`signature`),
+- **The bad tokens are refused for what is wrong with them**, each logged by its reason: `alg: none` (`signature`),
   no event and a wrong event (`event`), a `nonce` (`nonce`), a wrong `aud` (`audience`), a wrong `iss` (`issuer`).
-- **`oidcc-client-test-rp-backchannel-rpinitlogout-wrong-alg` fails:** the ID token is RS256, and the logout token
-  ES256, signed by the issuer's own published EC key. The SDK takes the key's algorithm and accepts it (`200`). The
-  module expects a token held to the algorithm the client is registered with (Back-Channel Logout §2.4: signed as an
-  ID token is). #55 is that change, as clavia-auth/clavia-js-core#55 was for the core. Pinned to its reason,
-  "backchannel_logout_uri returned an unexpected response".
+- **`oidcc-client-test-rp-backchannel-rpinitlogout-wrong-alg` passes** since #55: the ID token is RS256, and the
+  logout token ES256, signed by the issuer's own published EC key. A logout token is signed as an ID token is
+  (Back-Channel Logout §2.4), so it is held to the algorithm the client is registered with (`RS256` by default), and
+  refused (`signature`) though one of the issuer's keys is for ES256.
 - **Between modules,** the harness clears the example's cache: each module is an issuer of its own at the same URL,
   with keys of its own. A key rotation's second sign-in waits out the minute between key fetches.
 

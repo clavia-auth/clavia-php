@@ -85,6 +85,12 @@ if ($scopes !== null) {
 if ($optional('CLAVIA_DPOP') === '1') {
     $settings = $settings->withDpop();
 }
+// The algorithm the client is registered to have its ID tokens signed with: RS256 by default, as Clavia signs. ID
+// tokens and back-channel logout tokens in any other are refused.
+$algorithm = $optional('CLAVIA_ID_TOKEN_SIGNING_ALG');
+if ($algorithm !== null) {
+    $settings = $settings->withIdTokenSigningAlgorithm($algorithm);
+}
 
 // Guzzle's sendRequest() follows no redirect, as the SDK requires. For the end-to-end tests, Clavia's names are
 // reached at CLAVIA_EXAMPLE_CONNECT_TO (address:port), trusting the stack's own CA (CLAVIA_EXAMPLE_CA).

@@ -114,8 +114,9 @@ final class FakeProvider implements ClientInterface
 
     /**
      * The next ID token's tampering: `claims` and `header` over what is issued (a null removes one), and who signs
-     * it: `issuer` (by default), `foreign` (a key published nowhere, under the issuer's `kid`), `none`, `hmac`,
-     * `pss` (the issuer's RSA key with PS256, which the key is not for), or `rsa` (its RSA key, as published).
+     * it: `issuer` (by default: its RSA key, RS256, the client's registered algorithm), `ec` (its EC key, ES256: an
+     * algorithm the issuer's keys are for, but not the client's), `foreign` (a key published nowhere, under the
+     * issuer's EC `kid`), `none`, `hmac`, or `pss` (the issuer's RSA key with PS256, which the key is not for).
      *
      * @var array{claims?: array<string, mixed>, header?: array<string, mixed>, signedWith?: string}|null
      */
@@ -338,14 +339,14 @@ final class FakeProvider implements ClientInterface
             'foreign' => [$keys->foreign, 'ES256'],
             'hmac' => [$keys->secretClient, 'HS256'],
             'pss' => [$keys->withoutAlg($keys->rsa), 'PS256'],
-            'rsa' => [$keys->rsa, 'RS256'],
+            'ec' => [$keys->ec, 'ES256'],
             'none' => [null, 'none'],
-            default => [$keys->ec, 'ES256'],
+            default => [$keys->rsa, 'RS256'],
         };
         $header += [
             'alg' => $alg,
             'typ' => 'logout+jwt',
-            'kid' => $signedWith === 'rsa' || $signedWith === 'pss' ? 'rsa' : 'ec',
+            'kid' => in_array($signedWith, ['ec', 'foreign', 'hmac', 'none'], true) ? 'ec' : 'rsa',
         ];
         $token = self::jwt(
             array_filter($header, static fn (mixed $value): bool => $value !== null),
@@ -407,7 +408,7 @@ final class FakeProvider implements ClientInterface
             'authorization_response_iss_parameter_supported' => $this->issParameter,
             'response_types_supported' => ['code'],
             'subject_types_supported' => ['public'],
-            'id_token_signing_alg_values_supported' => ['ES256'],
+            'id_token_signing_alg_values_supported' => ['RS256', 'ES256'],
             'code_challenge_methods_supported' => ['S256'],
             'token_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post'],
         ];
@@ -650,14 +651,14 @@ final class FakeProvider implements ClientInterface
             'foreign' => [$keys->foreign, 'ES256'],
             'hmac' => [$keys->secretClient, 'HS256'],
             'pss' => [$keys->withoutAlg($keys->rsa), 'PS256'],
-            'rsa' => [$keys->rsa, 'RS256'],
+            'ec' => [$keys->ec, 'ES256'],
             'none' => [null, 'none'],
-            default => [$keys->ec, 'ES256'],
+            default => [$keys->rsa, 'RS256'],
         };
         $header = ($tampering['header'] ?? []) + [
             'alg' => $alg,
             'typ' => 'JWT',
-            'kid' => $signedWith === 'rsa' || $signedWith === 'pss' ? 'rsa' : 'ec',
+            'kid' => in_array($signedWith, ['ec', 'foreign', 'hmac', 'none'], true) ? 'ec' : 'rsa',
         ];
 
         return self::jwt(
