@@ -1,0 +1,95 @@
+name: Conformance
+
+# The OpenID Foundation relying-party plans of conformance/README.md, nightly, with Clavia\Sdk\Application (the
+# example application of examples/app) as the relying party and the suite as the issuer, compared module by module
+# with conformance/baseline.json, as clavia's conformance workflow does for the server and @clavia-auth/core's for the
+# core. A change from the baseline, in either direction, is the signal. A scheduled run that finds one opens or updates
+# one issue labelled `conformance`; a dispatched run, or a pull request touching the run or the relying party, only
+# fails.
+on:
+  schedule:
+    - cron: "53 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "conformance/**"
+      - "examples/app/**"
+      - ".github/workflows/conformance.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plans:
+    name: The relying-party plans have their baseline outcomes
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # Maven builds the suite at the release conformance/README.md names; its dependencies are kept between runs.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+          cache-dependency-path: conformance/run.sh
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          extensions: redis
+          tools: composer:v2
+
+      - name: Install the dependencies
+        run: composer update --no-interaction --no-progress
+
+      - name: The plans
+        env:
+          # The suite's front reaches the application on the Docker bridge: listen on every address of this runner.
+          CLAVIA_CONFORMANCE_RP_BIND: 0.0.0.0
+        run: conformance/run.sh
+
+      - name: The report and the suite's exports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance
+          path: conformance/.work/report
+          retention-days: 30
+
+      - name: The suite's logs
+        if: failure()
+        run: docker compose -f conformance/compose.yaml logs --no-color --tail 200 oidf-server oidf-front
+
+      - name: Stop the suite
+        if: always()
+        run: conformance/down.sh
+
+  issue:
+    name: A failed nightly run is an issue
+    needs: plans
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue labelled conformance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create conformance --color B60205 --description "The nightly conformance run differs from its baseline" 2>/dev/null || true
+          body="The nightly relying-party conformance run differs from \`conformance/baseline.json\`, or did not finish: ${RUN}. The run's \`conformance\` artifact holds the report (\`report.md\`), every outcome, what the application logged and the suite's exports."
+          open=$(gh issue list --label conformance --state open --json number --jq '.[0].number // empty')
+          if [ -n "${open}" ]; then
+            gh issue comment "${open}" --body "${body}"
+          else
+            gh issue create --title "Relying-party conformance differs from its baseline" --label conformance --body "${body}"
+          fi

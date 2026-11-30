@@ -13,8 +13,11 @@
         <directory name="test"/>
         <directory name="examples"/>
         <directory name="generator"/>
-        <ignoreFiles>
+        <directory name="conformance"/>
+        <ignoreFiles allowMissingFiles="true">
             <directory name="vendor"/>
+            <!-- The suite conformance/run.sh clones and builds there is not this repository's code. -->
+            <directory name="conformance/.work"/>
         </ignoreFiles>
     </projectFiles>
     <issueHandlers>
