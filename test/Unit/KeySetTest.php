@@ -153,6 +153,7 @@ final class KeySetTest extends TestCase
         yield 'a symmetric key with its secret' => [['kty' => 'oct', 'kid' => 'dropped', 'k' => 'c2VjcmV0']];
         yield 'a key with no kty' => [['kid' => 'dropped', 'x' => 'eA']];
         yield 'a kid that is not a string' => [['kid' => 7] + self::key('dropped')];
+        yield 'an empty kid' => [['kid' => ''] + self::key('dropped')];
     }
 
     /** @param array<string, mixed> $key */
@@ -183,6 +184,61 @@ final class KeySetTest extends TestCase
         );
 
         self::assertNull($this->keys()->key('twice'));
+    }
+
+    public function testTheOnlyKeyIsTheSetsOneSigningKey(): void
+    {
+        // An encryption key is not a signing key: the set still holds one.
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('a'), ['use' => 'enc'] + self::key('e')]]),
+        );
+
+        self::assertSame('a', $this->keys()->onlyKey()?->get('kid'));
+    }
+
+    public function testAKeyWithoutKidIsTheOnlyKeyAndIsNeverPickedByKid(): void
+    {
+        $key = self::key('unused');
+        unset($key['kid']);
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [$key]]));
+        $keys = $this->keys();
+
+        self::assertSame('EC', $keys->onlyKey()?->get('kty'));
+        self::assertFalse($keys->onlyKey()?->has('kid'));
+        self::assertNull($keys->key(''));
+    }
+
+    public function testThereIsNoOnlyKeyInASetOfSeveral(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a'), self::key('b')]]));
+
+        self::assertNull($this->keys()->onlyKey());
+    }
+
+    public function testThereIsNoOnlyKeyInAnEmptySet(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => []]));
+
+        self::assertNull($this->keys()->onlyKey());
+    }
+
+    public function testASetOfSeveralIsFetchedAgainAtMostOnceAMinuteForTheOnlyKey(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('old'), self::key('new')]]),
+            $this->http->json(['keys' => [self::key('new')]]),
+        );
+        $keys = $this->keys();
+
+        self::assertNull($keys->onlyKey());
+        self::assertNull($keys->onlyKey());
+        self::assertSame(1, $this->http->sent(self::JWKS));
+
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+        self::assertSame('new', $keys->onlyKey()?->get('kid'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
     }
 
     public function testARedirectFromTheKeysIsAFailure(): void

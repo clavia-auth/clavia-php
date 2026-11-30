@@ -32,6 +32,10 @@ use function is_string;
  * letting tokens naming made-up `kid`s send a request each to the issuer. A `kid` still missing after that is
  * refused: {@see KeySet::key()} returns null.
  *
+ * A token that names no key is verified by {@see KeySet::onlyKey()}: the set's signing key when it holds exactly
+ * one, as OpenID Connect Core §10.1 allows (a `kid` is required only of a set holding several). A key published
+ * without a `kid` is kept for that, and is never picked by {@see KeySet::key()}.
+ *
  * When the issuer cannot be reached, the keys already held are used, a day at most after they were fetched, and
  * the issuer is not asked again for a minute; with no key held, {@see IssuerUnavailable} is thrown.
  *
@@ -83,6 +87,30 @@ final class KeySet
      */
     public function key(string $kid): ?JWK
     {
+        return $this->lookup(static fn (array $keys): ?array => self::find($keys, $kid));
+    }
+
+    /**
+     * The issuer's only public signing key, for a token whose header names none (OpenID Connect Core §10.1); null
+     * when the set holds none or several (after fetching the set again, at most once a minute, as for an unknown
+     * `kid`: an issuer that has just retired its other keys is found holding one).
+     *
+     * @throws IssuerUnavailable when no key is held and the issuer cannot give any
+     */
+    public function onlyKey(): ?JWK
+    {
+        return $this->lookup(static fn (array $keys): ?array => count($keys) === 1 ? $keys[0] : null);
+    }
+
+    /**
+     * The key $pick finds in the set, fetching the set when it is stale, and again, at most once a minute, when
+     * $pick finds nothing in it.
+     *
+     * @param callable(list<array<string, mixed>>): (array<string, mixed>|null) $pick
+     * @throws IssuerUnavailable when no key is held and the issuer cannot give any
+     */
+    private function lookup(callable $pick): ?JWK
+    {
         $now = $this->http->now();
         $held = $this->held($now);
         $fetched = false;
@@ -98,11 +126,11 @@ final class KeySet
             }
         }
         /** @var array{keys: list<array<string, mixed>>, fetchedAt: int, attemptedAt: int} $held */
-        $key = self::find($held['keys'], $kid);
+        $key = $pick($held['keys']);
         if ($key === null && !$fetched && $now - $held['attemptedAt'] >= self::REFETCH_SECONDS) {
             $held = $this->fetch($held, $now);
             /** @var array{keys: list<array<string, mixed>>, fetchedAt: int, attemptedAt: int} $held */
-            $key = self::find($held['keys'], $kid);
+            $key = $pick($held['keys']);
         }
 
         return $key === null ? null : new JWK($key);
@@ -174,7 +202,8 @@ final class KeySet
     }
 
     /**
-     * The set's public signing keys that carry a `kid`, or null when $set is not a JWK set.
+     * The set's public signing keys, or null when $set is not a JWK set. A `kid`, when there is one, is a string
+     * that is not empty.
      *
      * @param array<array-key, mixed> $set
      * @return list<array<string, mixed>>|null
@@ -191,8 +220,7 @@ final class KeySet
                 !is_array($key)
                 || !is_string($key['kty'] ?? null)
                 || $key['kty'] === 'oct'
-                || !is_string($key['kid'] ?? null)
-                || $key['kid'] === ''
+                || (array_key_exists('kid', $key) && (!is_string($key['kid']) || $key['kid'] === ''))
                 || (array_key_exists('use', $key) && $key['use'] !== 'sig')
             ) {
                 continue;
@@ -219,7 +247,7 @@ final class KeySet
     {
         $found = [];
         foreach ($keys as $key) {
-            if ($key['kid'] === $kid) {
+            if (($key['kid'] ?? null) === $kid) {
                 $found[] = $key;
             }
         }

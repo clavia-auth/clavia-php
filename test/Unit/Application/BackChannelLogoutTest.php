@@ -19,6 +19,8 @@ use Clavia\Sdk\Application\Settings;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\Issuer;
+use Clavia\Sdk\KeySet;
+use Clavia\Sdk\Test\Unit\Api\Tokens;
 use Clavia\Sdk\Test\Unit\Fake\ArrayCache;
 use Clavia\Sdk\Test\Unit\Fake\FakeClock;
 use Clavia\Sdk\Test\Unit\Fake\RecordingLogger;
@@ -276,6 +278,7 @@ final class BackChannelLogoutTest extends TestCase
         yield 'no signature (alg none)' => [[], [], 'none', 'signature'];
         yield 'a key the issuer never published' => [[], [], 'foreign', 'signature'];
         yield 'an unknown kid' => [[], ['kid' => 'not-a-key-of-the-issuer'], 'issuer', 'signature'];
+        yield 'no kid, the issuer having several keys' => [[], ['kid' => null], 'issuer', 'signature'];
         yield 'a shared-secret algorithm' => [[], [], 'hmac', 'signature'];
         yield 'another algorithm than the key\'s' => [[], [], 'pss', 'signature'];
         yield 'another issuer' => [['iss' => 'https://evil.example.test'], [], 'issuer', 'issuer'];
@@ -315,6 +318,17 @@ final class BackChannelLogoutTest extends TestCase
 
         self::assertTrue($this->signedIn($session));
         self::assertSame($reason, $this->loggedReason());
+    }
+
+    public function testATokenNamingNoKeyIsVerifiedByTheIssuersOnlyKey(): void
+    {
+        // Back-Channel Logout §2.6 checks a logout token as an ID token: OpenID Connect Core §10.1 holds.
+        $session = $this->signIn();
+        $this->provider->jwks = ['keys' => [Tokens::keys()->ec->toPublic()->all()]];
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+
+        self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout([], ['kid' => null])->getStatusCode());
+        self::assertFalse($this->signedIn($session));
     }
 
     public function testItAcceptsATokenOnceTheSameJtiAgainIsRefused(): void

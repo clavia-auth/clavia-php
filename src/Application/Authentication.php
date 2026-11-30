@@ -566,10 +566,11 @@ final class Authentication
     /**
      * `POST {base}/backchannel-logout` (OpenID Connect Back-Channel Logout 1.0, §5.4): the issuer posts a logout
      * token, `application/x-www-form-urlencoded`, as one `logout_token`. The token is checked as Back-Channel Logout
-     * §2.6 says (§7): `typ` `logout+jwt` when it has one; signed by the issuer's key named by `kid`, with that key's
-     * own algorithm; `iss` the issuer; `aud` this client; `iat` within five minutes of now, either way, and `exp`, when
-     * it has one, to come; the back-channel logout event; a `sid` or a `sub`; no `nonce`; and a `jti`, claimed once
-     * in the {@see ReplayCache} after every other check, so a forged token spends nothing.
+     * §2.6 says (§7): `typ` `logout+jwt` when it has one; signed by the issuer's key named by `kid` (or its only key,
+     * when the token names none and the issuer has one), with that key's own algorithm; `iss` the issuer; `aud` this
+     * client; `iat` within five minutes of now, either way, and `exp`, when it has one, to come; the back-channel
+     * logout event; a `sid` or a `sub`; no `nonce`; and a `jti`, claimed once in the {@see ReplayCache} after every
+     * other check, so a forged token spends nothing.
      *
      * Then every session of its `sid` ends, or of its `sub` when it names no `sid`, and the answer is `200`. A token
      * refused, or a request built wrong, ends nothing and answers `400` with `{"error":"invalid_request"}`; both are
@@ -989,7 +990,8 @@ final class Authentication
 
     /**
      * The ID token's claims, once it is checked as OpenID Connect Core §3.1.3.7 says: signed by the issuer's key
-     * named by `kid`, with that key's own algorithm (one discovery advertises, when it lists them), typed `JWT` or
+     * named by `kid`, or by its only key when the token names none (§10.1: a `kid` is required of a set holding
+     * several), with that key's own algorithm (one discovery advertises, when it lists them), typed `JWT` or
      * not at all; `iss` exactly the issuer; `aud` naming this client, and `azp` this client when there are several
      * audiences or an `azp` at all; `exp` to come and `iat` past, within the leeway; and the attempt's `nonce`, when
      * \$expectedNonce names one (a refreshed ID token answers no authorization request, §12.2).
@@ -1002,7 +1004,15 @@ final class Authentication
         ?string $expectedNonce,
         DiscoveryDocument $document,
     ): array {
-        $verified = $this->call(fn (): ?array => Jws::verified($idToken, $this->discovery->keys(), ['jwt'], true));
+        $verified = $this->call(
+            fn (): ?array => Jws::verified(
+                $idToken,
+                $this->discovery->keys(),
+                ['jwt'],
+                untyped: true,
+                unnamedKey: true,
+            ),
+        );
         if ($verified === null) {
             throw self::providerError();
         }
@@ -1112,7 +1122,13 @@ final class Authentication
         try {
             $document = $this->discovery->document();
             // §2.6 steps 2 and 3: `typ`, when there is one, is `logout+jwt`; the issuer's key, with its algorithm.
-            $verified = Jws::verified($token, $this->discovery->keys(), ['logout+jwt'], true);
+            $verified = Jws::verified(
+                $token,
+                $this->discovery->keys(),
+                ['logout+jwt'],
+                untyped: true,
+                unnamedKey: true,
+            );
         } catch (IssuerUnavailable) {
             return 'issuer_unavailable';
         }

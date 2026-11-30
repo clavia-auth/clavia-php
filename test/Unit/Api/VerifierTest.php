@@ -115,6 +115,15 @@ final class VerifierTest extends TestCase
         self::assertSame('user_1', $verifier->verify($this->request($rs256))->sub);
     }
 
+    public function testATokenNamingNoKeyIsRefusedEvenWhenTheIssuerHasOne(): void
+    {
+        // OpenID Connect Core §10.1 lets an ID token leave out its kid; an access token (RFC 9068) always names it.
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [$this->tokens->ec->toPublic()->all()]]));
+        $jwt = $this->tokens->sign(Tokens::claims($this->now), header: ['kid' => null]);
+
+        self::assertSame(TokenRefusal::InvalidToken, $this->refused($this->request($jwt))->reason);
+    }
+
     public function testAClientActingAsItselfHasNoSubject(): void
     {
         $jwt = $this->tokens->sign(Tokens::claims($this->now, ['sub' => 'reports-app']));

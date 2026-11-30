@@ -18,7 +18,8 @@ All notable changes to this package are recorded here. It follows
       local path is refused with `400`;
     - the callback compares the `state` with the cookie in constant time and takes the attempt once, before anything
       is redeemed (`unknown_attempt`). It checks RFC 9207's `iss`, redeems the code with the verifier, and checks the
-      ID token as OpenID Connect Core §3.1.3.7 says: the issuer's key by `kid` with that key's own algorithm, typed
+      ID token as OpenID Connect Core §3.1.3.7 says: the issuer's key by `kid` (its only key when the token names
+      none and the issuer has one, §10.1; #51) with that key's own algorithm, typed
       `JWT` or not at all, `iss`, `aud`, `azp`, `exp`, `iat` and the `nonce`, with 30 seconds of leeway. Userinfo's
       `sub` must be the ID token's;
     - an `onSignedIn` hook gives the session's `data`, or refuses (`access_denied`); a `signInFailed` hook renders
@@ -57,8 +58,8 @@ All notable changes to this package are recorded here. It follows
   - **`Authentication::backChannelLogout()`** (#22), as §5.4 says: `POST {base}/backchannel-logout` takes the logout
     token the issuer posts whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning), and
     ends every session of its `sid`, or of its `sub` when it names no `sid`. The token is checked as OpenID Connect
-    Back-Channel Logout 1.0 §2.6 says: `typ` `logout+jwt` when it has one; the issuer's key by `kid`, with that key's
-    own algorithm; `iss`; `aud` this client; `iat` within five minutes either way, and `exp` when it has one; the
+    Back-Channel Logout 1.0 §2.6 says: `typ` `logout+jwt` when it has one; the issuer's key by `kid` (or its only key,
+    as for an ID token), with that key's own algorithm; `iss`; `aud` this client; `iat` within five minutes either way, and `exp` when it has one; the
     back-channel logout event; a `sid` or a `sub`; no `nonce`; and its `jti` claimed once, after every other check.
     It answers `200`, or `400` `{"error":"invalid_request"}` for a token refused or a request that is not one form
     with one `logout_token`, never cached (§2.8); a refusal is logged by its reason, never with the token. Register
@@ -174,6 +175,10 @@ All notable changes to this package are recorded here. It follows
 
   `composer contract` writes the client again from `contract/management-api.yaml`; `--fetch` downloads the stated
   release's document first, and CI fails when the client and that document part.
+- **`KeySet::onlyKey()`**: the issuer's one signing key, or null when its set holds none or several (#51). OpenID
+  Connect Core §10.1 asks a token for a `kid` only when the set holds several keys, and the SDK takes an ID token or a
+  logout token naming none on that key. An access token must still name its key. A key published without a `kid` is
+  now kept for this, and is never picked by `key()`.
 
 ### Changed
 
