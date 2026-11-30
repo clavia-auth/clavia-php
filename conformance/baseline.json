@@ -2,7 +2,10 @@
     "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-alg-none[response_type=code]": "PASSED",
     "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-no-event[response_type=code]": "PASSED",
     "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-with-nonce[response_type=code]": "PASSED",
-    "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-wrong-alg[response_type=code]": "PASSED",
+    "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-wrong-alg[response_type=code]": {
+        "result": "FAILED",
+        "reason": "backchannel_logout_uri returned an unexpected response"
+    },
     "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-wrong-aud[response_type=code]": "PASSED",
     "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-wrong-event[response_type=code]": "PASSED",
     "oidcc-client-back-channel-logout-rp-basic[client_auth_type=client_secret_basic][client_registration=static_client][request_type=plain_http_request][response_mode=default] / oidcc-client-test-rp-backchannel-rpinitlogout-wrong-iss[response_type=code]": "PASSED",
