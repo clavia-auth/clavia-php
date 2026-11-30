@@ -5,6 +5,17 @@ All notable changes to this package are recorded here. It follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
+Tested against Clavia 0.6.1, the oldest release it supports, and Clavia's `edge`. Sign-in for server-rendered
+applications (`Clavia\Sdk\Application`): sessions, refresh serialised across processes, sign-out, back-channel
+logout, step-up and DPoP, with an example application. The Management API client (`Clavia\Sdk\Management`),
+generated from the release's document. The OpenID Foundation's relying-party plans run nightly: Basic RP and
+Back-Channel RP logout pass, and Config RP but for one module the core fails too (`conformance/README.md`).
+
+**Before upgrading:** a `match` over `ClaviaError::kind()` with no `default` needs an arm for the new
+`ErrorKind::ManagementError`, and `web-token/jwt-library` 4.3 or later is required (see Changed).
+
 ### Added
 
 - `Clavia\Sdk\Application`, sign-in for server-rendered applications (#2). A person can sign in, and the application
@@ -119,7 +130,11 @@ All notable changes to this package are recorded here. It follows
     keys, `withScopes()` (`openid profile email` by default, `openid` always), `withAudience()`,
     `withAbsoluteLifetime()` (7 days by default, 5 minutes to 90 days), `withIdleLifetime()` (1 day by default, 1
     minute to the absolute lifetime; left at its default, never longer than it), `withBase()` (`/auth`) and
-    `withSignedOutPath()` (`/`, a local path; `signedOutUrl()` is `appUrl` and it).
+    `withSignedOutPath()` (`/`, a local path; `signedOutUrl()` is `appUrl` and it), and
+    `withIdTokenSigningAlgorithm()` (#55): the client's registered `id_token_signed_response_alg`, `RS256` by default
+    as Clavia signs. ID tokens and logout tokens are held to it (OpenID Connect Core §3.1.3.7 step 7; Back-Channel
+    Logout 1.0 §2.4), whatever other algorithms the issuer's keys are for, and a sign-in begins only when discovery
+    advertises it, when it lists any. A client registered with another algorithm needs the setting.
     `Settings::fromEnvironment()` reads `CLAVIA_ISSUER`, `CLAVIA_CLIENT_ID`, `CLAVIA_CLIENT_SECRET`, `CLAVIA_APP_URL`
     and `CLAVIA_SESSION_KEY`.
   - **`Routes`**, a PSR-15 handler serving `GET {base}/sign-in`, `GET {base}/callback`, `POST {base}/sign-out` and
@@ -188,14 +203,6 @@ All notable changes to this package are recorded here. It follows
 
 ### Changed
 
-- **ID tokens and back-channel logout tokens are held to the client's registered algorithm** (#55):
-  `Settings::withIdTokenSigningAlgorithm()`, Registration's `id_token_signed_response_alg`, `RS256` by default (that
-  specification's default, and what Clavia signs with). OpenID Connect Core §3.1.3.7 step 7 asks it of an ID token,
-  and Back-Channel Logout 1.0 §2.4 signs a logout token as one. Before, either was accepted in any algorithm discovery
-  advertised, as long as one of the issuer's keys was for it. A sign-in now begins only when discovery advertises the
-  algorithm, when it lists any (`provider_error` otherwise, with a warning logged). `none`, a shared secret and an
-  algorithm the SDK does not verify are refused when the setting is made. **An issuer that signs this client's ID
-  tokens with anything but RS256 needs the setting.** Clavia signs RS256: nothing to do.
 - **`ErrorKind` has a fifth case, `ManagementError`.** A `match` over `$error->kind()` with no `default` needs an
   arm for it.
 - **`web-token/jwt-library` 4.3 or later** is required (it was 4.1.11): 4.3 deprecates the APIs this package's
@@ -279,5 +286,6 @@ and the Management API client (`Clavia\Sdk\Management`) come in later releases.
 - **`examples/api`**, a whole API on the SDK under PHP's built-in server, which the end-to-end tests drive against
   Clavia's stack.
 
-[Unreleased]: https://github.com/clavia-auth/clavia-php/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/clavia-auth/clavia-php/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/clavia-auth/clavia-php/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/clavia-auth/clavia-php/releases/tag/v0.1.0
