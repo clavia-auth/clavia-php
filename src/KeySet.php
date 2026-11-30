@@ -39,6 +39,11 @@ use function is_string;
  * ({@see Jws::keyAlgorithm()}), never the one a header names. A key published without a `kid` is kept for that, and
  * is never picked by {@see KeySet::key()}.
  *
+ * {@see KeySet::known()} is the same set for a check that must not wait for the issuer: a back-channel logout token,
+ * which an issuer posts (Back-Channel Logout §2.5) and may wait on before it answers anything else, as the OpenID
+ * Foundation's suite does. Its keys are those already held, up to a day after they were fetched, however stale; the
+ * issuer is asked only for a key none of them is, at most once a minute, or when none is held at all.
+ *
  * When the issuer cannot be reached, the keys already held are used, a day at most after they were fetched, and
  * the issuer is not asked again for a minute; with no key held, {@see IssuerUnavailable} is thrown.
  *
@@ -78,8 +83,28 @@ final class KeySet
      * @internal
      * @psalm-internal Clavia\Sdk
      */
-    public function __construct(private readonly Discovery $discovery, private readonly IssuerHttp $http)
+    public function __construct(
+        private readonly Discovery $discovery,
+        private readonly IssuerHttp $http,
+        private readonly bool $heldWillDo = false,
+    ) {
+    }
+
+    /**
+     * The same keys, read from what is held without fetching a stale set again: the set's freshness
+     * ({@see KeySet::FRESH_SECONDS}) is not asked for, and the issuer is called only on a miss, as for an unknown
+     * `kid`, or when nothing is held. For a back-channel logout token: an issuer that posts it may answer nothing else
+     * until it is answered (Back-Channel Logout §2.5; the OpenID Foundation's suite does), so a call to it there could
+     * only time out. A key the issuer has
+     * withdrawn is trusted there for what is left of the day it was fetched; a logout token can end sessions, never
+     * open one.
+     *
+     * @internal
+     * @psalm-internal Clavia\Sdk
+     */
+    public function known(): self
     {
+        return $this->heldWillDo ? $this : new self($this->discovery, $this->http, true);
     }
 
     /**
@@ -129,7 +154,8 @@ final class KeySet
         $held = $this->held($now);
         $fetched = false;
 
-        if ($held === null || $held['keys'] === null || $now - $held['fetchedAt'] >= self::FRESH_SECONDS) {
+        $stale = !$this->heldWillDo && $now - ($held['fetchedAt'] ?? 0) >= self::FRESH_SECONDS;
+        if ($held === null || $held['keys'] === null || $stale) {
             if ($held !== null && $now - $held['attemptedAt'] < self::REFETCH_SECONDS) {
                 if ($held['keys'] === null) {
                     throw new IssuerUnavailable(self::ENDPOINT, IssuerProblem::Throttled);
