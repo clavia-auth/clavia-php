@@ -7,9 +7,8 @@ It speaks standards only (OpenID Connect, RFC 9068, RFC 9449, RFC 7662, RFC 9470
 from the issuer's discovery document, and holds [Clavia](https://github.com/clavia-auth/clavia)'s security rules
 on the client side.
 
-> **0.1.0: `Clavia\Sdk\Api`.** Access token checks for an API are released; sign-in for applications
-> ([#2](https://github.com/clavia-auth/clavia-php/issues/2), `Clavia\Sdk\Application`) and the Management API client
-> ([#3](https://github.com/clavia-auth/clavia-php/issues/3), `Clavia\Sdk\Management`) come next. The design is
+> **0.2.0:** access token checks for an API (`Clavia\Sdk\Api`), sign-in for applications (`Clavia\Sdk\Application`)
+> and the Management API client (`Clavia\Sdk\Management`). The design is
 > [`docs/design/sdks.md`](https://github.com/clavia-auth/clavia/blob/main/docs/design/sdks.md) in clavia; what each
 > release holds is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -27,7 +26,7 @@ on the client side.
 ## Installation
 
 ```bash
-composer require clavia-auth/clavia-php:^0.1
+composer require clavia-auth/clavia-php:^0.2
 ```
 
 Before 1.0, a minor version may carry breaking changes (the changelog says what to do), so require a minor range.
@@ -125,8 +124,6 @@ stack.
 pushed authorization requests when the issuer offers them, the session kept on the server with its refresh
 serialised across processes, sign-out at Clavia, back-channel logout and step-up. The browser holds only a random
 handle in a cookie; the tokens never reach it.
-
-> Not in 0.1.0: it comes with the next release. Until then, require `dev-main`.
 
 ```php
 use Clavia\Sdk\Application\Authentication;
