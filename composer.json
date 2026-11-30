@@ -41,7 +41,7 @@
         "web-token/jwt-library": "^4.3.0"
     },
     "require-dev": {
-        "guzzlehttp/guzzle": "^7.10",
+        "guzzlehttp/guzzle": "^8.6",
         "nyholm/psr7": "^1.8.2",
         "nyholm/psr7-server": "^1.1",
         "phpunit/phpunit": "^13.0",
