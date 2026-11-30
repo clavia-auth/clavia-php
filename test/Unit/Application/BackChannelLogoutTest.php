@@ -349,8 +349,8 @@ final class BackChannelLogoutTest extends TestCase
         $session = $this->signIn();
         $discovery = $this->provider->sent(FakeProvider::DISCOVERY);
         $keys = $this->provider->sent(FakeProvider::JWKS);
-        // Past discovery's max-age and the set's freshness, well within the day the keys are kept.
-        $this->clock->advance(Discovery::DEFAULT_SECONDS);
+        // Past discovery's max-age and the set's freshness, within the hour known keys are used.
+        $this->clock->advance(KeySet::KNOWN_SECONDS - 1);
 
         self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout()->getStatusCode());
         self::assertFalse($this->signedIn($session));
@@ -362,7 +362,7 @@ final class BackChannelLogoutTest extends TestCase
     {
         $this->signIn();
         $calls = count($this->provider->requests);
-        $this->clock->advance(Discovery::DEFAULT_SECONDS);
+        $this->clock->advance(KeySet::KNOWN_SECONDS - 1);
 
         $this->assertInvalidRequest($this->logout(['iss' => 'https://evil.example.test']));
         self::assertSame('issuer', $this->loggedReason());

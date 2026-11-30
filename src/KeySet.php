@@ -41,8 +41,8 @@ use function is_string;
  *
  * {@see KeySet::known()} is the same set for a check that must not wait for the issuer: a back-channel logout token,
  * which an issuer posts (Back-Channel Logout §2.5) and may wait on before it answers anything else, as the OpenID
- * Foundation's suite does. Its keys are those already held, up to a day after they were fetched, however stale; the
- * issuer is asked only for a key none of them is, at most once a minute, or when none is held at all.
+ * Foundation's suite does. Its keys are those already held, up to {@see KeySet::KNOWN_SECONDS} after they were fetched;
+ * the issuer is asked only for a key none of them is, at most once a minute, or when none is held at all.
  *
  * When the issuer cannot be reached, the keys already held are used, a day at most after they were fetched, and
  * the issuer is not asked again for a minute; with no key held, {@see IssuerUnavailable} is thrown.
@@ -66,6 +66,12 @@ final class KeySet
 
     /** The least time between two calls to the issuer for its keys, whatever `kid` is asked for. */
     public const int REFETCH_SECONDS = 60;
+
+    /**
+     * The longest {@see KeySet::known()} uses a set without fetching it again: long enough for a logout to follow a
+     * sign-in, short enough that a key the issuer withdrew is not trusted for the day kept for outages.
+     */
+    public const int KNOWN_SECONDS = 3_600;
 
     /** The longest a set is used after it was fetched, while the issuer cannot be reached. */
     private const int KEPT_SECONDS = 86_400;
@@ -91,13 +97,12 @@ final class KeySet
     }
 
     /**
-     * The same keys, read from what is held without fetching a stale set again: the set's freshness
-     * ({@see KeySet::FRESH_SECONDS}) is not asked for, and the issuer is called only on a miss, as for an unknown
-     * `kid`, or when nothing is held. For a back-channel logout token: an issuer that posts it may answer nothing else
-     * until it is answered (Back-Channel Logout §2.5; the OpenID Foundation's suite does), so a call to it there could
-     * only time out. A key the issuer has
-     * withdrawn is trusted there for what is left of the day it was fetched; a logout token can end sessions, never
-     * open one.
+     * The same keys, read from what is held for up to {@see KeySet::KNOWN_SECONDS} instead of
+     * {@see KeySet::FRESH_SECONDS}: the issuer is called only on a miss, as for an unknown `kid`, when nothing is
+     * held, or when what is held is older than that. For a back-channel logout token: an issuer that posts it may
+     * answer nothing else until it is answered (Back-Channel Logout §2.5; the OpenID Foundation's suite does), so a
+     * call to it there could only time out. A key the issuer has withdrawn is trusted there for at most an hour after
+     * it was fetched; a logout token can end sessions, never open one.
      *
      * @internal
      * @psalm-internal Clavia\Sdk
@@ -154,7 +159,7 @@ final class KeySet
         $held = $this->held($now);
         $fetched = false;
 
-        $stale = !$this->heldWillDo && $now - ($held['fetchedAt'] ?? 0) >= self::FRESH_SECONDS;
+        $stale = $now - ($held['fetchedAt'] ?? 0) >= ($this->heldWillDo ? self::KNOWN_SECONDS : self::FRESH_SECONDS);
         if ($held === null || $held['keys'] === null || $stale) {
             if ($held !== null && $now - $held['attemptedAt'] < self::REFETCH_SECONDS) {
                 if ($held['keys'] === null) {

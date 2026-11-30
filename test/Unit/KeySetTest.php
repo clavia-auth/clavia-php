@@ -270,12 +270,12 @@ final class KeySetTest extends TestCase
         self::assertSame(2, $this->http->sent(self::JWKS));
     }
 
-    public function testKnownKeysAreUsedHoweverStaleWithinTheDay(): void
+    public function testKnownKeysAreUsedWithinTheHour(): void
     {
         $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
         $keys = $this->keys();
         $keys->key('a');
-        $this->clock->advance(KeySet::FRESH_SECONDS * 10);
+        $this->clock->advance(KeySet::KNOWN_SECONDS - 1);
 
         self::assertSame('a', $keys->known()->key('a')?->get('kid'));
         self::assertSame('a', $keys->known()->onlyKeyFor('ES256')?->get('kid'));
@@ -313,12 +313,13 @@ final class KeySetTest extends TestCase
         self::assertSame(1, $this->http->sent(self::JWKS));
     }
 
-    public function testKnownKeysAreNotKeptPastTheDay(): void
+    public function testKnownKeysAreFetchedAgainPastAnHour(): void
     {
+        // An hour, not the day kept for outages: a key the issuer withdrew is not trusted for a day.
         $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a')]]));
         $keys = $this->keys();
         $keys->key('a');
-        $this->clock->advance(86_400);
+        $this->clock->advance(KeySet::KNOWN_SECONDS);
 
         $keys->known()->key('a');
 
