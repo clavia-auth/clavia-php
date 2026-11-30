@@ -19,9 +19,9 @@ All notable changes to this package are recorded here. It follows
     - the callback compares the `state` with the cookie in constant time and takes the attempt once, before anything
       is redeemed (`unknown_attempt`). It checks RFC 9207's `iss`, redeems the code with the verifier, and checks the
       ID token as OpenID Connect Core §3.1.3.7 says: the issuer's key by `kid` (its only key for the token's algorithm
-      when the token names none, §10.1; #51) with that key's own algorithm, typed
-      `JWT` or not at all, `iss`, `aud`, `azp`, `exp`, `iat` and the `nonce`, with 30 seconds of leeway. Userinfo's
-      `sub` must be the ID token's;
+      when the token names none, §10.1; #51), in the client's registered algorithm, which must be that key's own
+      (step 7; #55), typed `JWT` or not at all, `iss`, `aud`, `azp`, `exp`, `iat` and the `nonce`, with 30 seconds of
+      leeway. Userinfo's `sub` must be the ID token's;
     - an `onSignedIn` hook gives the session's `data`, or refuses (`access_denied`); a `signInFailed` hook renders
       the page a refusal answers with, "Sign-in failed." by default;
     - the session gets a new `Handle`, is sealed and indexed by `sid` and `sub`, and kept for the idle lifetime;
@@ -59,13 +59,13 @@ All notable changes to this package are recorded here. It follows
     token the issuer posts whenever a session ends there (an operator, a deactivation, a SCIM deprovisioning), and
     ends every session of its `sid`, or of its `sub` when it names no `sid`. The token is checked as OpenID Connect
     Back-Channel Logout 1.0 §2.6 says: `typ` `logout+jwt` when it has one; the issuer's key by `kid` (or its only key
-    for the token's algorithm, as for an ID token), with that key's own algorithm; `iss`; `aud` this client; `iat`
-    within five minutes either way, and `exp` when it has one; the back-channel logout event; a `sid` or a `sub`; no
-    `nonce`; and its `jti` claimed once, after every other check. The check calls the issuer only for a key none of
-    those held is (#52): `iss` is compared with the configured issuer, and the keys are those already held, fetched
-    again past an hour (`KeySet::KNOWN_SECONDS`) rather than five minutes. An issuer may post the token and answer nothing else until it is answered,
-    as the OpenID Foundation's suite does. Give `Discovery` a PSR-16 cache your processes share, so the keys a sign-in
-    read are held when the logout comes.
+    for the token's algorithm, as for an ID token), in the client's registered algorithm, which must be that key's own
+    (#55); `iss`; `aud` this client; `iat` within five minutes either way, and `exp` when it has one; the back-channel
+    logout event; a `sid` or a `sub`; no `nonce`; and its `jti` claimed once, after every other check. The check calls
+    the issuer only for a key none of those held is (#52): `iss` is compared with the configured issuer, and the keys
+    are those already held, fetched again past an hour (`KeySet::KNOWN_SECONDS`) rather than five minutes. An issuer may
+    post the token and answer nothing else until it is answered, as the OpenID Foundation's suite does. Give `Discovery`
+    a PSR-16 cache your processes share, so the keys a sign-in read are held when the logout comes.
     It answers `200`, or `400` `{"error":"invalid_request"}` for a token refused or a request that is not one form
     with one `logout_token`, never cached (§2.8); a refusal is logged by its reason, never with the token. Register
     `{appUrl}{base}/backchannel-logout` as the client's back-channel logout URI. `Authentication` now takes a
@@ -188,6 +188,14 @@ All notable changes to this package are recorded here. It follows
 
 ### Changed
 
+- **ID tokens and back-channel logout tokens are held to the client's registered algorithm** (#55):
+  `Settings::withIdTokenSigningAlgorithm()`, Registration's `id_token_signed_response_alg`, `RS256` by default (that
+  specification's default, and what Clavia signs with). OpenID Connect Core §3.1.3.7 step 7 asks it of an ID token,
+  and Back-Channel Logout 1.0 §2.4 signs a logout token as one. Before, either was accepted in any algorithm discovery
+  advertised, as long as one of the issuer's keys was for it. A sign-in now begins only when discovery advertises the
+  algorithm, when it lists any (`provider_error` otherwise, with a warning logged). `none`, a shared secret and an
+  algorithm the SDK does not verify are refused when the setting is made. **An issuer that signs this client's ID
+  tokens with anything but RS256 needs the setting.** Clavia signs RS256: nothing to do.
 - **`ErrorKind` has a fifth case, `ManagementError`.** A `match` over `$error->kind()` with no `default` needs an
   arm for it.
 - **`web-token/jwt-library` 4.3 or later** is required (it was 4.1.11): 4.3 deprecates the APIs this package's

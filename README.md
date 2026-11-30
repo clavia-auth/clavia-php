@@ -59,8 +59,8 @@ try {
 The document's `issuer` must equal the configured one exactly. An unknown `kid` fetches the keys again at most once
 a minute. `onlyKeyFor()` is for a token that names no key, which OpenID Connect Core §10.1 allows when only one key
 could be meant: the one key whose own algorithm is the token's. The SDK takes it for an ID token or a logout token,
-never for an access token. Every error the SDK raises on purpose implements `Clavia\Sdk\ClaviaError`, whose `kind()` is one case of
-`Clavia\Sdk\ErrorKind`.
+never for an access token. Every error the SDK raises on purpose implements `Clavia\Sdk\ClaviaError`, whose `kind()`
+is one case of `Clavia\Sdk\ErrorKind`.
 
 ## An API
 
@@ -182,7 +182,9 @@ Sign-out is a form, never a link: `<form method="post" action="/auth/sign-out"><
 request from another origin is refused; the session ends here first, then its refresh token is revoked, and the
 browser goes to Clavia to end the session there too. Register `{appUrl}/auth/callback` as the client's redirect URI,
 `{appUrl}/` as its post-logout redirect URI, and `https://{host}/auth/backchannel-logout` as its back-channel logout
-URI. The Redis stores need `ext-redis` and Redis 7.0 or later; an application's own stores pass
+URI. ID tokens and back-channel logout tokens are held to the algorithm the client is registered with,
+`RS256` by default as Clavia signs: `Settings::withIdTokenSigningAlgorithm('ES256')` for a client registered
+otherwise. The Redis stores need `ext-redis` and Redis 7.0 or later; an application's own stores pass
 `Clavia\Sdk\Testing\SessionStoreContract` and `AttemptStoreContract`.
 
 [`examples/app`](examples/app) is a whole application on it in one file, which the end-to-end tests drive against

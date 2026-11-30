@@ -280,6 +280,8 @@ final class BackChannelLogoutTest extends TestCase
         yield 'an unknown kid' => [[], ['kid' => 'not-a-key-of-the-issuer'], 'issuer', 'signature'];
         yield 'a shared-secret algorithm' => [[], [], 'hmac', 'signature'];
         yield 'another algorithm than the key\'s' => [[], [], 'pss', 'signature'];
+        // Signed as an ID token is (§2.4): the issuer's EC key is for ES256, but the client is registered with RS256.
+        yield 'an algorithm other than the client\'s' => [[], [], 'ec', 'signature'];
         yield 'another issuer' => [['iss' => 'https://evil.example.test'], [], 'issuer', 'issuer'];
         yield 'no issuer' => [['iss' => null], [], 'issuer', 'issuer'];
         yield 'another audience' => [['aud' => 'another-client'], [], 'issuer', 'audience'];
@@ -332,8 +334,8 @@ final class BackChannelLogoutTest extends TestCase
 
     public function testATokenNamingNoKeyIsRefusedWhenSeveralKeysAreForItsAlgorithm(): void
     {
-        $keys = Tokens::keys();
-        $this->provider->jwks = ['keys' => [$keys->ec->toPublic()->all(), $keys->foreign->toPublic()->all()]];
+        $rsa = Tokens::keys()->rsa->toPublic()->all();
+        $this->provider->jwks = ['keys' => [$rsa, ['kid' => 'rsa-2'] + $rsa]];
         $session = $this->signIn();
 
         $this->assertInvalidRequest($this->logout([], ['kid' => null]));
@@ -372,15 +374,15 @@ final class BackChannelLogoutTest extends TestCase
     public function testAKeyNoneHeldIsFetchedAtMostOnceAMinute(): void
     {
         $this->signIn();
-        $keys = Tokens::keys();
+        // The issuer's RSA key published again under a kid the sign-in never saw.
         $this->provider->jwks = ['keys' => [
             ...Tokens::keys()->jwks()['keys'],
-            $keys->foreign->toPublic()->all(),
+            ['kid' => 'rsa-2'] + Tokens::keys()->rsa->toPublic()->all(),
         ]];
         $fetched = $this->provider->sent(FakeProvider::JWKS);
         $this->clock->advance(KeySet::REFETCH_SECONDS);
 
-        $response = $this->logout([], ['kid' => 'foreign'], 'foreign');
+        $response = $this->logout([], ['kid' => 'rsa-2']);
 
         self::assertSame(StatusCodeInterface::STATUS_OK, $response->getStatusCode());
         self::assertSame($fetched + 1, $this->provider->sent(FakeProvider::JWKS));

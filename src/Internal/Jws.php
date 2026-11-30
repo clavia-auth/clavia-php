@@ -66,7 +66,9 @@ final class Jws
      * \$untyped, a token with no `typ` at all is taken too: an ID token, which OpenID Connect Core does not type.
      * With \$unnamedKey, a token whose header has no `kid` is verified by the issuer's only key for the header's
      * algorithm, and refused when the issuer has several or none (OpenID Connect Core §10.1): an ID token, or a logout
-     * token, checked as one (Back-Channel Logout §2.6). An access token always names its key.
+     * token, checked as one (Back-Channel Logout §2.6). An access token always names its key. With \$algorithm, the
+     * header must name that one: the client's registered algorithm, for an ID token or a logout token (OpenID Connect
+     * Core §3.1.3.7 step 7), whatever other algorithms the issuer's keys are for.
      *
      * @param list<string> $types
      * @return array{array<string, mixed>, array<string, mixed>}|null
@@ -78,6 +80,7 @@ final class Jws
         array $types,
         bool $untyped = false,
         bool $unnamedKey = false,
+        ?string $algorithm = null,
     ): ?array {
         // The token is the caller's: whatever the library throws reading it is a token refused, not a failure.
         try {
@@ -94,6 +97,7 @@ final class Jws
         $kid = $header['kid'] ?? null;
         if (
             !is_string($alg)
+            || ($algorithm !== null && $alg !== $algorithm)
             || !(is_string($kid) || ($unnamedKey && !array_key_exists('kid', $header)))
             || !(self::typed($header['typ'] ?? null, $types) || ($untyped && !array_key_exists('typ', $header)))
             || array_key_exists('crit', $header)
