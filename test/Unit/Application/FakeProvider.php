@@ -121,6 +121,9 @@ final class FakeProvider implements ClientInterface
      */
     public ?array $idToken = null;
 
+    /** @var array{keys: list<array<array-key, mixed>>}|null the JWK set it publishes, when not both its keys */
+    public ?array $jwks = null;
+
     /** @var array<string, mixed>|null members over the next userinfo answer */
     public ?array $userinfo = null;
 
@@ -381,7 +384,7 @@ final class FakeProvider implements ClientInterface
             'GET ' . self::DISCOVERY => $this->json($this->discoveryDocument(), StatusCodeInterface::STATUS_OK, [
                 'Cache-Control' => 'public, max-age=300',
             ]),
-            'GET ' . self::JWKS => $this->json(Tokens::keys()->jwks()),
+            'GET ' . self::JWKS => $this->json($this->jwks ?? Tokens::keys()->jwks()),
             'POST ' . self::PAR => $this->pushedRequest($request, $form),
             'POST ' . self::TOKEN => $this->token($request, $form),
             'GET ' . self::USERINFO => $this->userinfoAnswer($request),

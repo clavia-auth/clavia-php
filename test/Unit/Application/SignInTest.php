@@ -24,11 +24,12 @@ use Clavia\Sdk\Application\SignInRefused;
 use Clavia\Sdk\ClientAuthentication;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\Environment;
-use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\ErrorKind;
+use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\Internal\Base64Url;
 use Clavia\Sdk\Internal\Sealing;
 use Clavia\Sdk\Issuer;
+use Clavia\Sdk\Test\Unit\Api\Tokens;
 use Clavia\Sdk\Test\Unit\Fake\ArrayCache;
 use Clavia\Sdk\Test\Unit\Fake\FakeClock;
 use Clavia\Sdk\Test\Unit\Fake\RecordingLogger;
@@ -765,6 +766,43 @@ final class SignInTest extends TestCase
         $this->provider->idToken = $tampering;
 
         self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
+    }
+
+    public function testAnIdTokenNamingNoKeyIsVerifiedByTheIssuersOnlyKey(): void
+    {
+        // OpenID Connect Core §10.1: a kid is required only of a set holding several keys.
+        $this->provider->jwks = ['keys' => [Tokens::keys()->ec->toPublic()->all()]];
+        $this->provider->idToken = ['header' => ['kid' => null]];
+
+        self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
+    }
+
+    public function testAnIdTokenNamingNoKeyIsVerifiedByTheOnlyKeyForItsAlgorithm(): void
+    {
+        // The issuer publishes an EC key and an RSA key: only one is for ES256.
+        $this->provider->idToken = ['header' => ['kid' => null]];
+
+        self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
+    }
+
+    public function testAnIdTokenNamingNoKeyIsRefusedWhenSeveralKeysAreForItsAlgorithm(): void
+    {
+        $keys = Tokens::keys();
+        $this->provider->jwks = ['keys' => [$keys->ec->toPublic()->all(), $keys->foreign->toPublic()->all()]];
+        $this->provider->idToken = ['header' => ['kid' => null]];
+
+        $this->assertRefused($this->signIn(), StatusCodeInterface::STATUS_BAD_GATEWAY);
+        self::assertSame(0, $this->provider->sent(FakeProvider::USERINFO));
+    }
+
+    public function testAnIdTokenNamingNoKeyIsHeldToTheOnlyKeysAlgorithm(): void
+    {
+        // The only key is the RSA one, for RS256; a PS256 signature by it names no key and is still refused.
+        $this->provider->discovery = ['id_token_signing_alg_values_supported' => null];
+        $this->provider->jwks = ['keys' => [Tokens::keys()->rsa->toPublic()->all()]];
+        $this->provider->idToken = ['header' => ['kid' => null], 'signedWith' => 'pss'];
+
+        $this->assertRefused($this->signIn(), StatusCodeInterface::STATUS_BAD_GATEWAY);
     }
 
     public function testItRefusesUserinfoAboutSomeoneElse(): void

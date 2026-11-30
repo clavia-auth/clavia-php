@@ -19,6 +19,8 @@ use Clavia\Sdk\Application\Settings;
 use Clavia\Sdk\Discovery;
 use Clavia\Sdk\InMemoryReplayCache;
 use Clavia\Sdk\Issuer;
+use Clavia\Sdk\KeySet;
+use Clavia\Sdk\Test\Unit\Api\Tokens;
 use Clavia\Sdk\Test\Unit\Fake\ArrayCache;
 use Clavia\Sdk\Test\Unit\Fake\FakeClock;
 use Clavia\Sdk\Test\Unit\Fake\RecordingLogger;
@@ -315,6 +317,30 @@ final class BackChannelLogoutTest extends TestCase
 
         self::assertTrue($this->signedIn($session));
         self::assertSame($reason, $this->loggedReason());
+    }
+
+    public function testATokenNamingNoKeyIsVerifiedByTheIssuersOnlyKey(): void
+    {
+        // Back-Channel Logout §2.6 checks a logout token as an ID token: OpenID Connect Core §10.1 holds.
+        $session = $this->signIn();
+        $this->provider->jwks = ['keys' => [Tokens::keys()->ec->toPublic()->all()]];
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+
+        self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout([], ['kid' => null])->getStatusCode());
+        self::assertFalse($this->signedIn($session));
+    }
+
+    public function testATokenNamingNoKeyIsRefusedWhenSeveralKeysAreForItsAlgorithm(): void
+    {
+        $session = $this->signIn();
+        $keys = Tokens::keys();
+        $this->provider->jwks = ['keys' => [$keys->ec->toPublic()->all(), $keys->foreign->toPublic()->all()]];
+        // The set read at sign-in holds one key for ES256: the new one is read once that one is stale.
+        $this->clock->advance(KeySet::FRESH_SECONDS);
+
+        $this->assertInvalidRequest($this->logout([], ['kid' => null]));
+        self::assertTrue($this->signedIn($session));
+        self::assertSame('signature', $this->loggedReason());
     }
 
     public function testItAcceptsATokenOnceTheSameJtiAgainIsRefused(): void

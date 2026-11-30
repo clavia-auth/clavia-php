@@ -153,6 +153,7 @@ final class KeySetTest extends TestCase
         yield 'a symmetric key with its secret' => [['kty' => 'oct', 'kid' => 'dropped', 'k' => 'c2VjcmV0']];
         yield 'a key with no kty' => [['kid' => 'dropped', 'x' => 'eA']];
         yield 'a kid that is not a string' => [['kid' => 7] + self::key('dropped')];
+        yield 'an empty kid' => [['kid' => ''] + self::key('dropped')];
     }
 
     /** @param array<string, mixed> $key */
@@ -183,6 +184,90 @@ final class KeySetTest extends TestCase
         );
 
         self::assertNull($this->keys()->key('twice'));
+    }
+
+    public function testTheOnlyKeyIsTheSetsOneSigningKey(): void
+    {
+        // An encryption key is not a signing key: the set still holds one.
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('a'), ['use' => 'enc'] + self::key('e')]]),
+        );
+
+        self::assertSame('a', $this->keys()->onlyKeyFor('ES256')?->get('kid'));
+    }
+
+    public function testAKeyWithoutKidIsTheOnlyKeyAndIsNeverPickedByKid(): void
+    {
+        $key = self::key('unused');
+        unset($key['kid']);
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [$key]]));
+        $keys = $this->keys();
+
+        self::assertSame('EC', $keys->onlyKeyFor('ES256')?->get('kty'));
+        self::assertFalse($keys->onlyKeyFor('ES256')?->has('kid'));
+        self::assertNull($keys->key(''));
+    }
+
+    public function testKeysForOtherAlgorithmsDoNotCount(): void
+    {
+        // The suite's kid-absent-single-jwks: one signing key of each type, none with a kid.
+        $ec = self::key('unused');
+        unset($ec['kid'], $ec['alg']);
+        $rsa = ['kty' => 'RSA', 'n' => 'bW9kdWx1cw', 'e' => 'AQAB', 'use' => 'sig'];
+        $ed25519 = ['kty' => 'OKP', 'crv' => 'Ed25519', 'x' => 'eA', 'use' => 'sig'];
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [$rsa, $ec, $ed25519]]));
+        $keys = $this->keys();
+
+        self::assertSame('RSA', $keys->onlyKeyFor('RS256')?->get('kty'));
+        self::assertSame('EC', $keys->onlyKeyFor('ES256')?->get('kty'));
+        self::assertSame('OKP', $keys->onlyKeyFor('EdDSA')?->get('kty'));
+        // An RSA key without alg is for RS256 alone: a header asking for PS256 finds none.
+        self::assertNull($keys->onlyKeyFor('PS256'));
+        self::assertNull($keys->onlyKeyFor('ES384'));
+        self::assertNull($keys->onlyKeyFor('none'));
+    }
+
+    public function testAKeysOwnAlgDecidesWhichAlgorithmItIsFor(): void
+    {
+        $rsa = ['kty' => 'RSA', 'n' => 'bW9kdWx1cw', 'e' => 'AQAB', 'alg' => 'PS256', 'kid' => 'pss'];
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [$rsa]]));
+        $keys = $this->keys();
+
+        self::assertSame('pss', $keys->onlyKeyFor('PS256')?->get('kid'));
+        self::assertNull($keys->onlyKeyFor('RS256'));
+    }
+
+    public function testThereIsNoOnlyKeyInASetOfSeveral(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => [self::key('a'), self::key('b')]]));
+
+        self::assertNull($this->keys()->onlyKeyFor('ES256'));
+    }
+
+    public function testThereIsNoOnlyKeyInAnEmptySet(): void
+    {
+        $this->http->answer(self::JWKS, $this->http->json(['keys' => []]));
+
+        self::assertNull($this->keys()->onlyKeyFor('ES256'));
+    }
+
+    public function testASetOfSeveralIsFetchedAgainAtMostOnceAMinuteForTheOnlyKey(): void
+    {
+        $this->http->answer(
+            self::JWKS,
+            $this->http->json(['keys' => [self::key('old'), self::key('new')]]),
+            $this->http->json(['keys' => [self::key('new')]]),
+        );
+        $keys = $this->keys();
+
+        self::assertNull($keys->onlyKeyFor('ES256'));
+        self::assertNull($keys->onlyKeyFor('ES256'));
+        self::assertSame(1, $this->http->sent(self::JWKS));
+
+        $this->clock->advance(KeySet::REFETCH_SECONDS);
+        self::assertSame('new', $keys->onlyKeyFor('ES256')?->get('kid'));
+        self::assertSame(2, $this->http->sent(self::JWKS));
     }
 
     public function testARedirectFromTheKeysIsAFailure(): void

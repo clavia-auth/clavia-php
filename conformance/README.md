@@ -63,7 +63,7 @@ for each failure), `report.md` (the differences), `run.log` (what the relying pa
 
 | Plan                   | Modules | Outcome                                                        |
 | ---------------------- | ------- | -------------------------------------------------------------- |
-| Basic RP               | 14      | 12 passed, 1 skipped, 1 not finished: #51                      |
+| Basic RP               | 14      | 13 passed, 1 skipped                                           |
 | Config RP              | 6       | 4 passed, 1 skipped, 1 failed (accepted, as the core's)        |
 | Back-Channel RP logout | 8       | 7 passed, but not for their own reason, 1 failed: #52          |
 
@@ -87,17 +87,11 @@ to support unsigned (alg: none) id_tokens this is okay". The SDK never accepts a
 **Key rotation.** Both `signing-key-rotation` modules pass. The second sign-in needs no wait, unlike the core's
 harness: `examples/app` gives the SDK no PSR-16 cache, so every request fetches the keys afresh.
 
-**Not finished: `oidcc-client-test-kid-absent-single-jwks` (Basic), clavia-auth/clavia-php#51.**
-
-- **What the module checks:** the ID token's header has no `kid`, and the issuer's key set holds one key. OpenID
-  Connect Core §10.1 asks for a `kid` only when the set has several keys, so the module expects the sign-in to go on.
-- **What the SDK does:** it refuses the token (`provider_error`), as `docs/design/sdks.md` §7 says today: the key is
-  picked by `kid`, and a key without one is dropped. The module then waits for a userinfo call that never comes,
-  and never finishes; the harness stops it after a minute, and its outcome is `WAITING`.
-- **The fix** changes the design first: an ID token without `kid` verified by the set's only key, when it has only
-  one (`@clavia-auth/core` does, through oauth4webapi). #51 is that change; the baseline moves with it. Until then
-  Basic RP does not pass in full.
-- **Recorded as `WAITING`:** the module logs no failure to pin a reason to, and any other outcome is a difference.
+**No `kid`, one key: `oidcc-client-test-kid-absent-single-jwks` (Basic) passes** since #51. The ID token's
+header is `{"alg":"RS256"}` alone, and the suite's set holds one signing key of each type (RSA, P-256, secp256k1,
+Ed25519), none with a `kid`. OpenID Connect Core §10.1 asks for a `kid` only where several keys could be meant, so
+the SDK verifies the token with the one key whose own algorithm is `RS256` (clavia's `docs/design/sdks.md` §7), as
+`@clavia-auth/core` does. With three keys of each type it still refuses (`kid-absent-multiple-jwks`).
 
 **Failed, and accepted: `oidcc-client-test-discovery-jwks-uri-keys` (Config),** as for `@clavia-auth/core`.
 

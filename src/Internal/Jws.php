@@ -43,10 +43,10 @@ use function substr;
 use const JSON_THROW_ON_ERROR;
 
 /**
- * A compact JWS checked as every token the SDK reads is (clavia's `docs/design/sdks.md` §2 and §7): the issuer's
- * key by `kid`, verified with **the key's own algorithm**, which the header must name; never `none`, never a shared
- * secret, never an algorithm the header chooses. Its `typ` is one the caller expects, and it carries no `crit`
- * parameter (RFC 7515 §4.1.11: none is understood here).
+ * A compact JWS checked as every token the SDK reads is (clavia's `docs/design/sdks.md` §2 and §7): the issuer's key by
+ * `kid` (or, for a token that may name none, the issuer's only key for its algorithm), verified with **the key's own
+ * algorithm**, which the header must name; never `none`, never a shared secret, never an algorithm the header chooses.
+ * Its `typ` is one the caller expects, and it carries no `crit` parameter (RFC 7515 §4.1.11: none is understood here).
  *
  * It checks the signature only; the claims are the caller's to check.
  *
@@ -64,13 +64,21 @@ final class Jws
      * The token's header and claims once its signature holds, or null when it does not, or the token is not a
      * compact JWS of one of \$types (compared without case, `application/` optional, RFC 7515 §4.1.9). With
      * \$untyped, a token with no `typ` at all is taken too: an ID token, which OpenID Connect Core does not type.
+     * With \$unnamedKey, a token whose header has no `kid` is verified by the issuer's only key for the header's
+     * algorithm, and refused when the issuer has several or none (OpenID Connect Core §10.1): an ID token, or a logout
+     * token, checked as one (Back-Channel Logout §2.6). An access token always names its key.
      *
      * @param list<string> $types
      * @return array{array<string, mixed>, array<string, mixed>}|null
      * @throws IssuerUnavailable when the issuer's keys cannot be read
      */
-    public static function verified(string $token, KeySet $keys, array $types, bool $untyped = false): ?array
-    {
+    public static function verified(
+        string $token,
+        KeySet $keys,
+        array $types,
+        bool $untyped = false,
+        bool $unnamedKey = false,
+    ): ?array {
         // The token is the caller's: whatever the library throws reading it is a token refused, not a failure.
         try {
             $jws = (new CompactSerializer())->unserialize($token);
@@ -82,10 +90,11 @@ final class Jws
             return null;
         }
         $alg = $header['alg'] ?? null;
+        /** @var mixed $kid */
         $kid = $header['kid'] ?? null;
         if (
             !is_string($alg)
-            || !is_string($kid)
+            || !(is_string($kid) || ($unnamedKey && !array_key_exists('kid', $header)))
             || !(self::typed($header['typ'] ?? null, $types) || ($untyped && !array_key_exists('typ', $header)))
             || array_key_exists('crit', $header)
             || array_key_exists('b64', $header)
@@ -93,7 +102,7 @@ final class Jws
             return null;
         }
 
-        $key = $keys->key($kid);
+        $key = is_string($kid) ? $keys->key($kid) : $keys->onlyKeyFor($alg);
         if ($key === null || self::keyAlgorithm($key) !== $alg) {
             return null;
         }
