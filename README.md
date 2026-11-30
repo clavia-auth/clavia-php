@@ -50,15 +50,16 @@ $discovery = new Discovery($issuer, $httpClient, $psr17Factory, $psr17Factory, c
 try {
     $document = $discovery->document();                  // kept for its max-age, at most a day
     $key = $discovery->keys()->key($kid);                // a public signing key, or null
-    $only = $discovery->keys()->onlyKey();               // the set's one signing key, or null when it has several
+    $only = $discovery->keys()->onlyKeyFor('RS256');     // the set's one key for RS256, or null: none or several
 } catch (IssuerUnavailable $error) {
     // $error->endpoint, $error->problem, $error->status; logged already, never with the body
 }
 ```
 
 The document's `issuer` must equal the configured one exactly. An unknown `kid` fetches the keys again at most once
-a minute. `onlyKey()` is for a token that names no key, which OpenID Connect Core §10.1 allows of an issuer holding
-one: the SDK takes it for an ID token or a logout token, never for an access token. Every error the SDK raises on purpose implements `Clavia\Sdk\ClaviaError`, whose `kind()` is one case of
+a minute. `onlyKeyFor()` is for a token that names no key, which OpenID Connect Core §10.1 allows when only one key
+could be meant: the one key whose own algorithm is the token's. The SDK takes it for an ID token or a logout token,
+never for an access token. Every error the SDK raises on purpose implements `Clavia\Sdk\ClaviaError`, whose `kind()` is one case of
 `Clavia\Sdk\ErrorKind`.
 
 ## An API

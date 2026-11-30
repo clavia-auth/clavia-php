@@ -777,8 +777,18 @@ final class SignInTest extends TestCase
         self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
     }
 
-    public function testAnIdTokenNamingNoKeyIsRefusedWhenTheIssuerHasSeveral(): void
+    public function testAnIdTokenNamingNoKeyIsVerifiedByTheOnlyKeyForItsAlgorithm(): void
     {
+        // The issuer publishes an EC key and an RSA key: only one is for ES256.
+        $this->provider->idToken = ['header' => ['kid' => null]];
+
+        self::assertSame(StatusCodeInterface::STATUS_SEE_OTHER, $this->signIn()->getStatusCode());
+    }
+
+    public function testAnIdTokenNamingNoKeyIsRefusedWhenSeveralKeysAreForItsAlgorithm(): void
+    {
+        $keys = Tokens::keys();
+        $this->provider->jwks = ['keys' => [$keys->ec->toPublic()->all(), $keys->foreign->toPublic()->all()]];
         $this->provider->idToken = ['header' => ['kid' => null]];
 
         $this->assertRefused($this->signIn(), StatusCodeInterface::STATUS_BAD_GATEWAY);

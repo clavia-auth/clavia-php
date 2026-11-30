@@ -278,7 +278,6 @@ final class BackChannelLogoutTest extends TestCase
         yield 'no signature (alg none)' => [[], [], 'none', 'signature'];
         yield 'a key the issuer never published' => [[], [], 'foreign', 'signature'];
         yield 'an unknown kid' => [[], ['kid' => 'not-a-key-of-the-issuer'], 'issuer', 'signature'];
-        yield 'no kid, the issuer having several keys' => [[], ['kid' => null], 'issuer', 'signature'];
         yield 'a shared-secret algorithm' => [[], [], 'hmac', 'signature'];
         yield 'another algorithm than the key\'s' => [[], [], 'pss', 'signature'];
         yield 'another issuer' => [['iss' => 'https://evil.example.test'], [], 'issuer', 'issuer'];
@@ -329,6 +328,19 @@ final class BackChannelLogoutTest extends TestCase
 
         self::assertSame(StatusCodeInterface::STATUS_OK, $this->logout([], ['kid' => null])->getStatusCode());
         self::assertFalse($this->signedIn($session));
+    }
+
+    public function testATokenNamingNoKeyIsRefusedWhenSeveralKeysAreForItsAlgorithm(): void
+    {
+        $session = $this->signIn();
+        $keys = Tokens::keys();
+        $this->provider->jwks = ['keys' => [$keys->ec->toPublic()->all(), $keys->foreign->toPublic()->all()]];
+        // The set read at sign-in holds one key for ES256: the new one is read once that one is stale.
+        $this->clock->advance(KeySet::FRESH_SECONDS);
+
+        $this->assertInvalidRequest($this->logout([], ['kid' => null]));
+        self::assertTrue($this->signedIn($session));
+        self::assertSame('signature', $this->loggedReason());
     }
 
     public function testItAcceptsATokenOnceTheSameJtiAgainIsRefused(): void

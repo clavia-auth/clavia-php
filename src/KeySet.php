@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Clavia\Sdk;
 
 use Clavia\Sdk\Internal\IssuerHttp;
+use Clavia\Sdk\Internal\Jws;
 use Jose\Component\Core\JWK;
 
 use function array_is_list;
@@ -32,9 +33,11 @@ use function is_string;
  * letting tokens naming made-up `kid`s send a request each to the issuer. A `kid` still missing after that is
  * refused: {@see KeySet::key()} returns null.
  *
- * A token that names no key is verified by {@see KeySet::onlyKey()}: the set's signing key when it holds exactly
- * one, as OpenID Connect Core §10.1 allows (a `kid` is required only of a set holding several). A key published
- * without a `kid` is kept for that, and is never picked by {@see KeySet::key()}.
+ * A token that names no key is verified by {@see KeySet::onlyKeyFor()}: the set's one signing key for the token's
+ * algorithm, when it holds exactly one, as OpenID Connect Core §10.1 allows (a `kid` is required only where several
+ * keys could be meant). A key is for the algorithm its own `alg` names, or the only one its type allows
+ * ({@see Jws::keyAlgorithm()}), never the one a header names. A key published without a `kid` is kept for that, and
+ * is never picked by {@see KeySet::key()}.
  *
  * When the issuer cannot be reached, the keys already held are used, a day at most after they were fetched, and
  * the issuer is not asked again for a minute; with no key held, {@see IssuerUnavailable} is thrown.
@@ -91,15 +94,26 @@ final class KeySet
     }
 
     /**
-     * The issuer's only public signing key, for a token whose header names none (OpenID Connect Core §10.1); null
-     * when the set holds none or several (after fetching the set again, at most once a minute, as for an unknown
-     * `kid`: an issuer that has just retired its other keys is found holding one).
+     * The issuer's only public signing key for $alg, for a token whose header names no key (OpenID Connect Core
+     * §10.1): the one key whose own algorithm is $alg, or null when the set holds none or several (after fetching
+     * the set again, at most once a minute, as for an unknown `kid`: an issuer that has just retired its other keys
+     * is found holding one). Keys for other algorithms do not count: a set holding one RSA key and one EC key has
+     * an only key for `RS256` and one for `ES256`.
      *
      * @throws IssuerUnavailable when no key is held and the issuer cannot give any
      */
-    public function onlyKey(): ?JWK
+    public function onlyKeyFor(string $alg): ?JWK
     {
-        return $this->lookup(static fn (array $keys): ?array => count($keys) === 1 ? $keys[0] : null);
+        return $this->lookup(static function (array $keys) use ($alg): ?array {
+            $found = [];
+            foreach ($keys as $key) {
+                if (Jws::keyAlgorithm(new JWK($key)) === $alg) {
+                    $found[] = $key;
+                }
+            }
+
+            return count($found) === 1 ? $found[0] : null;
+        });
     }
 
     /**

@@ -88,9 +88,10 @@ to support unsigned (alg: none) id_tokens this is okay". The SDK never accepts a
 harness: `examples/app` gives the SDK no PSR-16 cache, so every request fetches the keys afresh.
 
 **No `kid`, one key: `oidcc-client-test-kid-absent-single-jwks` (Basic) passes** since #51. The ID token's
-header names no key and the issuer's set holds one. OpenID Connect Core §10.1 asks for a `kid` only of a set holding
-several, so the SDK verifies the token with that key, by the key's own algorithm (clavia's `docs/design/sdks.md` §7),
-as `@clavia-auth/core` does. With several keys and no `kid` it still refuses (`kid-absent-multiple-jwks`).
+header is `{"alg":"RS256"}` alone, and the suite's set holds one signing key of each type (RSA, P-256, secp256k1,
+Ed25519), none with a `kid`. OpenID Connect Core §10.1 asks for a `kid` only where several keys could be meant, so
+the SDK verifies the token with the one key whose own algorithm is `RS256` (clavia's `docs/design/sdks.md` §7), as
+`@clavia-auth/core` does. With three keys of each type it still refuses (`kid-absent-multiple-jwks`).
 
 **Failed, and accepted: `oidcc-client-test-discovery-jwks-uri-keys` (Config),** as for `@clavia-auth/core`.
 
