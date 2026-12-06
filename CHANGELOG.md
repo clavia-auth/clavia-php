@@ -5,7 +5,12 @@ All notable changes to this package are recorded here. It follows
 
 ## [Unreleased]
 
-Tested against Clavia 0.7.0, the oldest release it supports now, and Clavia's `edge`.
+## [0.3.0] - 2026-12-06
+
+Tested against Clavia 0.7.0, the oldest release it supports now, and Clavia's `edge`. DPoP proofs and tokens signed
+with RFC 9864's `Ed25519`, as Clavia 0.7.0 accepts and advertises them, beside the deprecated `EdDSA`.
+
+**Before upgrading:** Clavia 0.7.0 or later is required. Nothing changes in the SDK's own API.
 
 ### Added
 
@@ -312,6 +317,7 @@ and the Management API client (`Clavia\Sdk\Management`) come in later releases.
 - **`examples/api`**, a whole API on the SDK under PHP's built-in server, which the end-to-end tests drive against
   Clavia's stack.
 
-[Unreleased]: https://github.com/clavia-auth/clavia-php/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/clavia-auth/clavia-php/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/clavia-auth/clavia-php/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/clavia-auth/clavia-php/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/clavia-auth/clavia-php/releases/tag/v0.1.0
