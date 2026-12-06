@@ -7,7 +7,7 @@ It speaks standards only (OpenID Connect, RFC 9068, RFC 9449, RFC 7662, RFC 9470
 from the issuer's discovery document, and holds [Clavia](https://github.com/clavia-auth/clavia)'s security rules
 on the client side.
 
-> **0.2.0:** access token checks for an API (`Clavia\Sdk\Api`), sign-in for applications (`Clavia\Sdk\Application`)
+> **0.3.0:** access token checks for an API (`Clavia\Sdk\Api`), sign-in for applications (`Clavia\Sdk\Application`)
 > and the Management API client (`Clavia\Sdk\Management`). The design is
 > [`docs/design/sdks.md`](https://github.com/clavia-auth/clavia/blob/main/docs/design/sdks.md) in clavia; what each
 > release holds is in [CHANGELOG.md](CHANGELOG.md).
