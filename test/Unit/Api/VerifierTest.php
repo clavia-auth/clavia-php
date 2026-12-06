@@ -139,7 +139,7 @@ final class VerifierTest extends TestCase
         self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $refused->status());
         self::assertSame(
             'Bearer resource_metadata="' . self::METADATA . '", '
-            . 'DPoP algs="ES256 EdDSA RS256", resource_metadata="' . self::METADATA . '"',
+            . 'DPoP algs="ES256 Ed25519 EdDSA RS256", resource_metadata="' . self::METADATA . '"',
             $refused->challenge(),
         );
         $response = $refused->response($this->factory, $this->factory);

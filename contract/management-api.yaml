@@ -789,6 +789,14 @@ paths:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PerPage'
         - $ref: '#/components/parameters/Search'
+        - name: registration
+          in: query
+          description: |
+            Only the clients that registered themselves this way: `open`, with no initial access token,
+            so nobody has checked them; `protected`, with one an operator issued.
+          schema:
+            type: string
+            enum: [open, protected]
       responses:
         '200':
           description: One page of clients.
@@ -904,6 +912,8 @@ paths:
             examples:
               ClientUpdate:
                 $ref: '#/components/examples/ClientUpdate'
+              ClientPasskeyRequired:
+                $ref: '#/components/examples/ClientPasskeyRequired'
       responses:
         '200':
           description: The client, as updated.
@@ -1479,6 +1489,8 @@ paths:
             examples:
               ResourceServerUpdate:
                 $ref: '#/components/examples/ResourceServerUpdate'
+              ResourceServerPasskeyRequired:
+                $ref: '#/components/examples/ResourceServerPasskeyRequired'
       responses:
         '200':
           description: The API, as updated.
@@ -3181,8 +3193,9 @@ components:
         is unknown, expired, revoked, issued for another API or for an account that cannot
         be used (`invalid_token`).
 
-        Or a token acting for a person who signed in with one factor, while this API's own
-        `mfa_policy` is `required` (`insufficient_user_authentication`, RFC 9470 §3): the
+        Or a token acting for a person whose sign-in was weaker than this API's own
+        `mfa_policy` asks: one factor under `required`, no passkey under `phishing_resistant`
+        (`insufficient_user_authentication`, RFC 9470 §3). The
         challenge names the `acr_values` to ask for, and the client sends the person back to
         `/oauth2/authorize` with them to step up. Checked after the audience and before the
         scope. A token a client obtained as itself is never refused for this.
@@ -3249,8 +3262,8 @@ components:
     Unprocessable:
       description: |
         The request is well formed, but a rule refuses it (RFC 9110 §15.5.21): a permission the API
-        does not define, a password found in a breach, metadata that does not hold together. Each
-        fault is pointed at; nothing changed.
+        does not define, a password found in a breach, metadata that does not hold together, an
+        `mfa_policy` nobody could meet. Each fault is pointed at; nothing changed.
       content:
         application/problem+json:
           schema:
@@ -3258,6 +3271,8 @@ components:
           examples:
             Unprocessable:
               $ref: '#/components/examples/Unprocessable'
+            PolicyCannotBeMet:
+              $ref: '#/components/examples/PolicyCannotBeMet'
     TooManyRequests:
       description: A limit is reached; nothing was done. Try again later.
       content:
@@ -3549,6 +3564,7 @@ components:
         initiate_login_uri: null
         logo_version: null
         registration:
+          access: "protected"
           initial_access_token_id: "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a"
           registered_at: "2026-02-01T09:00:00Z"
         created_at: "2026-02-01T09:00:00Z"
@@ -3577,6 +3593,7 @@ components:
             initiate_login_uri: null
             logo_version: null
             registration:
+              access: "protected"
               initial_access_token_id: "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a"
               registered_at: "2026-02-01T09:00:00Z"
             created_at: "2026-02-01T09:00:00Z"
@@ -3649,6 +3666,10 @@ components:
       value:
         redirect_uris: ["https://reports.example.com/callback", "https://reports.example.com/v2/callback"]
         mfa_policy: "required"
+    ClientPasskeyRequired:
+      summary: A passkey required of everybody signing in through this application
+      value:
+        mfa_policy: "phishing_resistant"
     ConnectionNames:
       summary: Email and password, and Google
       value:
@@ -3668,6 +3689,7 @@ components:
           allow_sign_up: true
           require_verified_email: true
           require_provisioning: false
+          offer_passkeys: false
           configured: true
           usable: true
           oidc_issuer: null
@@ -3683,6 +3705,7 @@ components:
           allow_sign_up: false
           require_verified_email: false
           require_provisioning: false
+          offer_passkeys: false
           configured: true
           usable: true
           oidc_issuer: "https://acme.okta.example"
@@ -3701,6 +3724,7 @@ components:
         allow_sign_up: false
         require_verified_email: false
         require_provisioning: false
+        offer_passkeys: false
         configured: true
         usable: true
         oidc_issuer: "https://acme.okta.example"
@@ -3728,6 +3752,7 @@ components:
         allow_sign_up: false
         require_verified_email: false
         require_provisioning: false
+        offer_passkeys: false
         configured: false
         usable: false
         oidc_issuer: null
@@ -3773,6 +3798,7 @@ components:
         allow_sign_up: true
         require_verified_email: true
         require_provisioning: false
+        offer_passkeys: false
     PasswordPool:
       summary: The pool of email and password accounts
       value:
@@ -3784,6 +3810,7 @@ components:
         allow_sign_up: true
         require_verified_email: true
         require_provisioning: false
+        offer_passkeys: false
         configured: true
         usable: true
         oidc_issuer: null
@@ -3805,6 +3832,7 @@ components:
         is_system: false
         enforce_policies: true
         allow_skipping_consent: true
+        allow_openly_registered_clients: false
         access_token_format: "jwt"
         mfa_policy: "optional"
         created_at: "2026-01-15T10:00:00Z"
@@ -3828,6 +3856,7 @@ components:
             is_system: false
             enforce_policies: true
             allow_skipping_consent: true
+            allow_openly_registered_clients: false
             access_token_format: "jwt"
             mfa_policy: "optional"
             created_at: "2026-01-15T10:00:00Z"
@@ -3850,6 +3879,10 @@ components:
           - value: "write:reports"
             description: "Create and change reports"
         access_token_format: "jwt"
+    ResourceServerPasskeyRequired:
+      summary: A passkey required of everybody issued a token for this API
+      value:
+        mfa_policy: "phishing_resistant"
     ResourceServerUpdate:
       summary: Roles enforced, a second factor required, and custom claims
       value:
@@ -4414,6 +4447,16 @@ components:
         errors:
           - pointer: "/claims/0"
             detail: "That claim name is reserved: the protocol or this server defines it."
+    PolicyCannotBeMet:
+      summary: A policy asking for a passkey, on a server where passkeys are turned off
+      value:
+        type: "about:blank"
+        title: "Unprocessable Content"
+        status: 422
+        detail: "The request is well formed, but a rule refuses it."
+        errors:
+          - pointer: "/mfa_policy"
+            detail: "This policy asks for a passkey, and passkeys are turned off on this server."
     TooManyRequests:
       summary: The send limit reached
       value:
@@ -4616,7 +4659,7 @@ components:
           format: uuid
         type:
           type: string
-          enum: [authentication.succeeded, authentication.failed, session.ended, session.stepped_up, mfa.enrolled, mfa.removed, passkey.registered, passkey.renamed, passkey.removed, passkey.counter_regressed, consent.given, consent.refused, consent.withdrawn, device.approved, device.refused, token.issued, token.revoked, token.code_replayed, token.refresh_replayed, client.created, client.updated, client.deleted, client.secret_rotated, client.granted, user.created, user.updated, user.deleted, user.identity_unlinked, user.roles_changed, user.signed_up, user.email_verified, user.password_reset, user.password_link_sent, user.exported, role.created, role.updated, role.deleted, resource_server.created, resource_server.updated, resource_server.deleted, resource_server.authorization_enabled, resource_server.authorization_disabled, resource_server.authorization_model_written, connection.created, connection.updated, connection.deleted, signing_key.created, signing_key.rotated, saml_key.generated, saml_key.rotated, initial_access_token.issued, initial_access_token.revoked, provisioning_token.issued, provisioning_token.revoked, webhook.created, webhook.updated, webhook.deleted, webhook.secret_rotated, webhook.tested, webhook.disabled]
+          enum: [authentication.succeeded, authentication.failed, session.ended, session.stepped_up, mfa.enrolled, mfa.removed, passkey.registered, passkey.renamed, passkey.removed, passkey.counter_regressed, consent.given, consent.refused, consent.withdrawn, device.approved, device.refused, token.issued, token.revoked, token.code_replayed, token.refresh_replayed, client.created, client.updated, client.deleted, client.secret_rotated, client.granted, user.created, user.updated, user.deleted, user.identity_unlinked, user.roles_changed, user.signed_up, user.email_verified, user.password_reset, user.password_removed, user.password_link_sent, user.exported, role.created, role.updated, role.deleted, resource_server.created, resource_server.updated, resource_server.deleted, resource_server.authorization_enabled, resource_server.authorization_disabled, resource_server.authorization_model_written, connection.created, connection.updated, connection.deleted, signing_key.created, signing_key.rotated, saml_key.generated, saml_key.rotated, initial_access_token.issued, initial_access_token.revoked, provisioning_token.issued, provisioning_token.revoked, webhook.created, webhook.updated, webhook.deleted, webhook.secret_rotated, webhook.tested, webhook.disabled]
         occurred_at:
           type: string
           format: date-time
@@ -5546,7 +5589,10 @@ components:
       type: string
       minLength: 1
       maxLength: 2048
-      description: An absolute URI without a fragment, matched exactly.
+      description: |
+        An absolute URI without a fragment, matched exactly. One exception (RFC 8252 §7.3): for a public
+        client, a URI on `http://127.0.0.1` or `http://[::1]` registered without a port matches the same URI
+        on any port, for a native application that picks its port when it runs.
 
     Client:
       type: object
@@ -5640,12 +5686,20 @@ components:
           type: object
           nullable: true
           additionalProperties: false
-          required: [initial_access_token_id, registered_at]
+          required: [access, initial_access_token_id, registered_at]
           description: |
-            For a client that registered itself at `/oauth2/register` (RFC 7591): which initial
-            access token let it in, and when. Null for a client an operator made. Such a client is
-            always third-party.
+            For a client that registered itself at `/oauth2/register` (RFC 7591): how it came in,
+            which initial access token let it in, and when. Null for a client an operator made. Such a
+            client is always third-party.
           properties:
+            access:
+              type: string
+              enum: [protected, open]
+              description: |
+                `protected`: an initial access token an operator issued let it in. `open`: nothing did
+                (`CLAVIA_CLIENT_REGISTRATION=open`), so nobody has checked it. It reaches only the APIs
+                that set `allow_openly_registered_clients`, and its sign-in pages show nothing of it. An
+                operator changing it does not vet it.
             initial_access_token_id:
               type: string
               format: uuid
@@ -5794,12 +5848,20 @@ components:
           type: object
           nullable: true
           additionalProperties: false
-          required: [initial_access_token_id, registered_at]
+          required: [access, initial_access_token_id, registered_at]
           description: |
-            For a client that registered itself at `/oauth2/register` (RFC 7591): which initial
-            access token let it in, and when. Null for a client an operator made. Such a client is
-            always third-party.
+            For a client that registered itself at `/oauth2/register` (RFC 7591): how it came in,
+            which initial access token let it in, and when. Null for a client an operator made. Such a
+            client is always third-party.
           properties:
+            access:
+              type: string
+              enum: [protected, open]
+              description: |
+                `protected`: an initial access token an operator issued let it in. `open`: nothing did
+                (`CLAVIA_CLIENT_REGISTRATION=open`), so nobody has checked it. It reaches only the APIs
+                that set `allow_openly_registered_clients`, and its sign-in pages show nothing of it. An
+                operator changing it does not vet it.
             initial_access_token_id:
               type: string
               format: uuid
@@ -6015,7 +6077,7 @@ components:
       type: object
       additionalProperties: false
       required: [id, identifier, name, permissions, is_system, enforce_policies, allow_skipping_consent,
-        access_token_format, mfa_policy, created_at, claims]
+        allow_openly_registered_clients, access_token_format, mfa_policy, created_at, claims]
       properties:
         id:
           type: string
@@ -6035,6 +6097,8 @@ components:
           $ref: '#/components/schemas/EnforcePolicies'
         allow_skipping_consent:
           $ref: '#/components/schemas/AllowSkippingConsent'
+        allow_openly_registered_clients:
+          $ref: '#/components/schemas/AllowOpenlyRegisteredClients'
         access_token_format:
           $ref: '#/components/schemas/AccessTokenFormat'
         mfa_policy:
@@ -6129,13 +6193,24 @@ components:
         the consent. A third-party application asks whatever this says. Always on for a
         system API, which no third-party application reaches.
 
+    AllowOpenlyRegisteredClients:
+      type: boolean
+      description: |
+        Whether an application that registered itself with no initial access token, which nobody
+        has checked, may be issued tokens for this API. False by default: opening registration is
+        the operator's choice about the whole server, exposing an API to such software is this
+        API's. Checked at the authorization endpoint (`access_denied` before anybody signs in), when
+        a code is redeemed and at every refresh (`invalid_grant`), so turning it off stops their
+        tokens at the next one. Never on a system API (409). An application an operator registered,
+        or one an initial access token let in, is not concerned.
+
     MfaPolicy:
       type: string
-      enum: [optional, required]
+      enum: [optional, required, phishing_resistant]
       default: optional
       description: |
-        Whether people must sign in with more than one factor to be let in: through this
-        application, or to be issued a token for this API. Required on either one is required.
+        How strong a sign-in people are let in on: through this application, or to be issued a
+        token for this API. The stronger of the two is what a request must meet.
 
         - `optional`: what the authorization request asks with `acr_values`, and nothing more.
           A person who enrolled a second factor is asked for it anyway.
@@ -6143,6 +6218,13 @@ components:
           `http://schemas.openid.net/pape/policies/2007/06/multi-factor`). A signed-in person
           who used one gives another without signing in again; someone with no second factor
           sets one up on the way, if their address is verified.
+        - `phishing_resistant`: a sign-in with a passkey (the `acr` `phr`). A signed-in person
+          who holds a passkey uses it without signing in again, and a recovery code never stands
+          in for it. Somebody with no passkey makes one on the way: after the authenticator app
+          they hold, if any; with no second factor at all, only if their address is verified,
+          and they are mailed a notice. Anybody else is refused
+          (`unmet_authentication_requirements`). Setting it on a server where passkeys are
+          turned off is `422`, pointing at `/mfa_policy`: nobody could meet it.
 
         It applies from the next authorization on: tokens already issued keep working.
 
@@ -6189,6 +6271,10 @@ components:
           type: boolean
           default: true
           description: See `ResourceServer.allow_skipping_consent`.
+        allow_openly_registered_clients:
+          type: boolean
+          default: false
+          description: See `ResourceServer.allow_openly_registered_clients`.
         access_token_format:
           type: string
           enum: [opaque, jwt]
@@ -6204,7 +6290,8 @@ components:
       description: |
         A system API may be renamed and nothing else: its permissions are the server's own,
         turning its roles off would hand them to anybody who can sign in, and no
-        third-party application reaches it to be asked about (409).
+        third-party application reaches it to be asked about, or opened to applications nobody
+        checked (409).
       properties:
         name:
           type: string
@@ -6217,6 +6304,8 @@ components:
         enforce_policies:
           type: boolean
         allow_skipping_consent:
+          type: boolean
+        allow_openly_registered_clients:
           type: boolean
         access_token_format:
           $ref: '#/components/schemas/AccessTokenFormat'
@@ -6469,8 +6558,8 @@ components:
       type: object
       additionalProperties: false
       required: [name, display_name, strategy, is_enabled, is_domain_connection, allow_sign_up,
-        require_verified_email, require_provisioning, configured, usable, oidc_issuer, oidc_client_id, oidc_scope,
-        saml, created_at]
+        require_verified_email, require_provisioning, offer_passkeys, configured, usable, oidc_issuer,
+        oidc_client_id, oidc_scope, saml, created_at]
       properties:
         name:
           $ref: '#/components/schemas/ConnectionName'
@@ -6503,6 +6592,12 @@ components:
             An OpenID Connect or SAML connection only: only the people a directory provisioned through
             SCIM sign in through it, and nobody else's account is created on the way. The directory then
             decides who gets in, and somebody it removed cannot come back by signing in again.
+        offer_passkeys:
+          type: boolean
+          description: |
+            A pool or the `email` connection only: after signing in without a passkey, a person of this
+            connection is offered to make one, at most once every `CLAVIA_PASSKEY_OFFER_INTERVAL_DAYS`
+            days, and may always say not now. Never during `prompt=none`, never at device approval.
         configured:
           type: boolean
           description: |
@@ -6720,6 +6815,10 @@ components:
           description: |
             An `oidc` or `saml` connection only, refused for any other kind: only the people a directory
             provisioned through SCIM sign in through it.
+        offer_passkeys:
+          type: boolean
+          default: false
+          description: A pool only (`422` at `/offer_passkeys` for any other kind).
         oidc_issuer:
           type: string
           maxLength: 2048
@@ -6761,6 +6860,11 @@ components:
           description: |
             An OpenID Connect or SAML connection only, refused for any other kind. Taking effect at the
             next sign-in: sessions already established stand.
+        offer_passkeys:
+          type: boolean
+          description: |
+            A pool or the `email` connection only (`422` at `/offer_passkeys` for any other kind). Taking
+            effect at the next sign-in.
         oidc_issuer:
           type: string
           maxLength: 2048

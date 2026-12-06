@@ -5,6 +5,32 @@ All notable changes to this package are recorded here. It follows
 
 ## [Unreleased]
 
+Tested against Clavia 0.7.0, the oldest release it supports now, and Clavia's `edge`.
+
+### Added
+
+- RFC 9864's `Ed25519` beside `EdDSA` (#62, clavia's `docs/design/dpop.md` §12):
+  - a DPoP proof may be signed `Ed25519`; `dpop_signing_alg_values_supported` in the protected resource metadata
+    and the `algs` of every `DPoP` challenge are `ES256 Ed25519 EdDSA RS256`, as Clavia's. A token bound under one
+    name is used under the other with the same key: the thumbprint does not record the algorithm (RFC 9864 §5);
+  - a token (an access token, an ID token, a logout token) may be signed `Ed25519`, and
+    `Settings::withIdTokenSigningAlgorithm('Ed25519')` is accepted. An Ed25519 key published without `alg` serves
+    both names; one that names its `alg` serves that one only (RFC 9864 §7).
+- The Management API client follows Clavia 0.7.0's document (`ManagementClient::RELEASE`): resource servers'
+  `allow_openly_registered_clients` and the `phishing_resistant` MFA policy, clients' `registration.access` and the
+  `registration` filter, connections' `offer_passkeys`, and the `user.password_removed` audit event.
+
+### Changed
+
+- `EdDSA` is verified by the SDK's own alias over the library's `Ed25519`, no longer by `web-token/jwt-library`'s
+  `EdDSA` class, deprecated in 4.3 and a candidate for removal in 5.0; Psalm's suppression for it is gone. Nothing
+  changes for a caller.
+
+### Deprecated
+
+- `EdDSA`, for DPoP proofs and tokens alike (RFC 9864 §4.1.2): it is removed with Clavia's 1.0.0, in the release of
+  this package for it. Sign with `Ed25519`: the key is unchanged, only the name differs.
+
 ## [0.2.0] - 2026-11-30
 
 Tested against Clavia 0.6.1, the oldest release it supports, and Clavia's `edge`. Sign-in for server-rendered

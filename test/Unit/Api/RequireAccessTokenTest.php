@@ -114,7 +114,7 @@ final class RequireAccessTokenTest extends TestCase
         self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $response->getStatusCode());
         self::assertSame(
             'Bearer resource_metadata="https://reports.example.com/.well-known/oauth-protected-resource", '
-            . 'DPoP algs="ES256 EdDSA RS256", '
+            . 'DPoP algs="ES256 Ed25519 EdDSA RS256", '
             . 'resource_metadata="https://reports.example.com/.well-known/oauth-protected-resource"',
             $response->getHeaderLine('WWW-Authenticate'),
         );
@@ -139,7 +139,7 @@ final class RequireAccessTokenTest extends TestCase
             'authorization_servers' => ['https://auth.example.com'],
             'scopes_supported' => ['read:reports', 'export:reports'],
             'bearer_methods_supported' => ['header'],
-            'dpop_signing_alg_values_supported' => ['ES256', 'EdDSA', 'RS256'],
+            'dpop_signing_alg_values_supported' => ['ES256', 'Ed25519', 'EdDSA', 'RS256'],
         ], json_decode((string) $response->getBody(), true, 8, JSON_THROW_ON_ERROR));
     }
 
@@ -153,7 +153,7 @@ final class RequireAccessTokenTest extends TestCase
             'resource' => 'https://reports.example.com',
             'authorization_servers' => ['https://auth.example.com'],
             'bearer_methods_supported' => ['header'],
-            'dpop_signing_alg_values_supported' => ['ES256', 'EdDSA', 'RS256'],
+            'dpop_signing_alg_values_supported' => ['ES256', 'Ed25519', 'EdDSA', 'RS256'],
         ], json_decode((string) $response->getBody(), true, 8, JSON_THROW_ON_ERROR));
     }
 

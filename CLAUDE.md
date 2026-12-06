@@ -51,7 +51,9 @@ Three namespaces in one package (`sdks.md` §2, _Packages (PHP)_):
   through `Internal\IssuerHttp`, every signed token the SDK reads through `Internal\Jws`, every DPoP proof through
   `Internal\DpopProof`. The proofs the SDK signs are `Application\DpopKey`'s own code on `ext-openssl` (ES256, the DER
   signature as JOSE's `r ‖ s`), never the JOSE library's builder; the nonces servers ask for are kept in
-  `Internal\DpopNonces`, by origin.
+  `Internal\DpopNonces`, by origin. Both read `Ed25519` and the deprecated `EdDSA` (RFC 9864), the latter through
+  `Internal\PolymorphicEdDsa`, a verify-only alias over the library's `Ed25519`: no deprecated library class is used,
+  and Psalm suppresses nothing.
 - `examples/api` is an API on the SDK alone, and `examples/app` a server-rendered application signing people in
   (`Routes`, `RequireSession`, the Redis stores), both under PHP's built-in server; `test/E2e` drives them against
   Clavia's end-to-end stack over HTTP, the application through Clavia's own pages with a cookie jar, not a browser

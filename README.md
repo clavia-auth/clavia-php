@@ -15,7 +15,7 @@ on the client side.
 ## Requirements
 
 - PHP 8.4 or later.
-- **Clavia 0.6.1 or later**: the oldest release it is tested against, end to end, beside Clavia's `edge`
+- **Clavia 0.7.0 or later**: the oldest release it is tested against, end to end, beside Clavia's `edge`
   ([`test/E2e`](test/E2e)). It speaks standards only, so any conformant server should do.
 - A PSR-7 and PSR-17 implementation and a PSR-18 client of your choice. The client must follow no redirect: the
   SDK treats a `3xx` from the issuer as a failure (Guzzle's `sendRequest()` follows none; Symfony's `Psr18Client`
@@ -100,7 +100,9 @@ $metadata = new ProtectedResourceMetadata($verifier, ['read:reports', 'export:re
 
 A token is read from the `Authorization` header only, as `Bearer` or `DPoP`. A token bound to a key (`cnf.jkt`)
 needs `DPoP` and a proof in exactly one `DPoP` header, checked as Clavia checks its own (RFC 9449 §4.3, §7):
-ES256, EdDSA or RS256; the request's method; the API's configured URL with the request's path, never the `Host`
+ES256, Ed25519 or RS256 (and `EdDSA`, RFC 8037's name for `Ed25519`, which RFC 9864 deprecates: accepted, as
+Clavia accepts it, until Clavia's 1.0.0, and a token bound under one name is used under the other with the same key);
+the request's method; the API's configured URL with the request's path, never the `Host`
 header; made at most a minute ago; the token's hash; the key the token is bound to; and its `jti` once, in the
 replay cache. `RedisReplayCache` needs `ext-redis`; `InMemoryReplayCache::forDevelopment()` is for a single
 development process. An application's own cache passes `Clavia\Sdk\Testing\ReplayCacheContract`.

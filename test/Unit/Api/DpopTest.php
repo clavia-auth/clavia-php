@@ -82,6 +82,7 @@ final class DpopTest extends TestCase
     public static function algorithms(): iterable
     {
         yield 'ES256' => ['client', 'ES256'];
+        yield 'Ed25519' => ['edClient', 'Ed25519'];
         yield 'EdDSA' => ['edClient', 'EdDSA'];
         yield 'RS256' => ['rsaClient', 'RS256'];
     }
@@ -221,6 +222,20 @@ final class DpopTest extends TestCase
             $now,
             claims: ['jti' => null],
         )];
+        yield 'Ed25519 with a P-256 key' => ['client', static fn (Tokens $t, string $at, int $now): string => $t
+            ->proof($at, $now, $t->edClient, 'Ed25519', header: ['jwk' => $t->client->toPublic()->all()])];
+        yield 'EdDSA with a P-256 key' => ['client', static fn (Tokens $t, string $at, int $now): string => $t
+            ->proof($at, $now, $t->edClient, 'EdDSA', header: ['jwk' => $t->client->toPublic()->all()])];
+        yield 'Ed25519 with an X25519 key' => ['x25519Client', static fn (Tokens $t, string $at, int $now): string => $t
+            ->proof($at, $now, $t->edClient, 'Ed25519', header: ['jwk' => $t->x25519Client->toPublic()->all()])];
+        yield 'EdDSA with an X25519 key' => ['x25519Client', static fn (Tokens $t, string $at, int $now): string => $t
+            ->proof($at, $now, $t->edClient, 'EdDSA', header: ['jwk' => $t->x25519Client->toPublic()->all()])];
+        yield 'EdDSA with an Ed448 key' => ['ed448Client', static fn (Tokens $t, string $at, int $now): string => $t
+            ->proof($at, $now, $t->edClient, 'EdDSA', header: ['jwk' => $t->ed448Client->toPublic()->all()])];
+        yield 'Ed25519 with a key for EdDSA' => ['edClient', static fn (Tokens $t, string $at, int $now): string => $t
+            ->proof($at, $now, $t->edClient, 'Ed25519', header: ['jwk' => self::forAlg($t->edClient, 'EdDSA')])];
+        yield 'EdDSA with a key for Ed25519' => ['edClient', static fn (Tokens $t, string $at, int $now): string => $t
+            ->proof($at, $now, $t->edClient, 'EdDSA', header: ['jwk' => self::forAlg($t->edClient, 'Ed25519')])];
         yield 'a key the token is not bound to' => ['client', static fn (Tokens $t, string $at, int $now): string => $t
             ->proof($at, $now, $t->edClient, 'EdDSA')];
         yield 'a broken signature' => ['client', static fn (Tokens $t, string $at, int $now): string => $t
@@ -239,8 +254,48 @@ final class DpopTest extends TestCase
         self::assertSame(TokenRefusal::InvalidDpopProof, $refused->reason);
         self::assertSame(StatusCodeInterface::STATUS_UNAUTHORIZED, $refused->status());
         self::assertSame(
-            'DPoP error="invalid_dpop_proof", algs="ES256 EdDSA RS256", resource_metadata="' . self::METADATA . '"',
+            'DPoP error="invalid_dpop_proof", algs="ES256 Ed25519 EdDSA RS256", resource_metadata="'
+            . self::METADATA . '"',
             $refused->challenge(),
+        );
+    }
+
+    public function testATokenIsUsedUnderEitherEdwardsNameWithTheSameKey(): void
+    {
+        // RFC 9864 §5: the key is the same under Ed25519 and EdDSA, and its thumbprint, over crv, kty and x alone
+        // (RFC 8037 §2), is what the token is bound to: a client that renames its algorithm keeps its tokens.
+        $token = $this->bound($this->tokens->edClient);
+        $jkt = Tokens::jkt($this->tokens->edClient);
+
+        foreach (['Ed25519', 'EdDSA', 'Ed25519'] as $alg) {
+            $proof = $this->tokens->proof($token, $this->now, $this->tokens->edClient, $alg);
+
+            self::assertSame($jkt, $this->verifier()->verify($this->dpop($token, $proof))->jkt, $alg);
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function edwardsNames(): iterable
+    {
+        yield 'Ed25519' => ['Ed25519'];
+        yield 'EdDSA' => ['EdDSA'];
+    }
+
+    #[DataProvider('edwardsNames')]
+    public function testAKeyNamingItsOwnAlgorithmIsAcceptedForIt(string $alg): void
+    {
+        $token = $this->bound($this->tokens->edClient);
+        $proof = $this->tokens->proof(
+            $token,
+            $this->now,
+            $this->tokens->edClient,
+            $alg,
+            header: ['jwk' => self::forAlg($this->tokens->edClient, $alg)],
+        );
+
+        self::assertSame(
+            Tokens::jkt($this->tokens->edClient),
+            $this->verifier()->verify($this->dpop($token, $proof))->jkt,
         );
     }
 
@@ -342,7 +397,7 @@ final class DpopTest extends TestCase
         self::assertSame(TokenRefusal::InvalidToken, $refused->reason);
         self::assertSame(ChallengeScheme::DPoP, $refused->scheme);
         self::assertSame(
-            'DPoP error="invalid_token", algs="ES256 EdDSA RS256", resource_metadata="' . self::METADATA . '"',
+            'DPoP error="invalid_token", algs="ES256 Ed25519 EdDSA RS256", resource_metadata="' . self::METADATA . '"',
             $refused->challenge(),
         );
     }
@@ -376,7 +431,7 @@ final class DpopTest extends TestCase
         $refused = $this->refused($request, requirements: Requirements::scopes('admin'));
 
         self::assertSame(
-            'DPoP error="insufficient_scope", scope="admin", algs="ES256 EdDSA RS256", '
+            'DPoP error="insufficient_scope", scope="admin", algs="ES256 Ed25519 EdDSA RS256", '
             . 'resource_metadata="' . self::METADATA . '"',
             $refused->challenge(),
         );
@@ -420,8 +475,20 @@ final class DpopTest extends TestCase
             'secretClient' => $this->tokens->secretClient,
             'p384Client' => $this->tokens->p384Client,
             'edClient' => $this->tokens->edClient,
+            'x25519Client' => $this->tokens->x25519Client,
+            'ed448Client' => $this->tokens->ed448Client,
             default => $this->tokens->client,
         };
+    }
+
+    /**
+     * The key's public part, saying it is for \$alg alone (RFC 7517 §4.4).
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function forAlg(JWK $key, string $alg): array
+    {
+        return ['alg' => $alg] + $key->toPublic()->all();
     }
 
     private function bound(?JWK $key = null): string
