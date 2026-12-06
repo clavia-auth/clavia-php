@@ -11,10 +11,11 @@ declare(strict_types=1);
 
 namespace Clavia\Sdk\Test\Unit\Api;
 
+use Clavia\Sdk\Test\Unit\Fake\EdDsaSigner;
 use Jose\Component\Core\AlgorithmManager;
 use Jose\Component\Core\JWK;
 use Jose\Component\KeyManagement\JWKFactory;
-use Jose\Component\Signature\Algorithm\EdDSA;
+use Jose\Component\Signature\Algorithm\Ed25519;
 use Jose\Component\Signature\Algorithm\ES256;
 use Jose\Component\Signature\Algorithm\ES384;
 use Jose\Component\Signature\Algorithm\HS256;
@@ -39,7 +40,8 @@ use const JSON_UNESCAPED_SLASHES;
  * Keys the tests hold, and access tokens signed with them: the issuer's (an EC key `ec`, an RSA key `rsa`, both
  * published in its JWK set) and an attacker's (`foreign`, published nowhere). And a client's DPoP keys, with the
  * proofs they make: P-256 (`client`), Ed25519 (`edClient`), RSA 2048 (`rsaClient`), RSA 1024 (`weakClient`), a
- * shared secret (`secretClient`) and P-384 (`p384Client`).
+ * shared secret (`secretClient`), P-384 (`p384Client`), and two Edwards keys no proof may use, X25519 (`x25519Client`)
+ * and Ed448 (`ed448Client`).
  */
 final class Tokens
 {
@@ -58,6 +60,8 @@ final class Tokens
         public readonly JWK $weakClient,
         public readonly JWK $secretClient,
         public readonly JWK $p384Client,
+        public readonly JWK $x25519Client,
+        public readonly JWK $ed448Client,
     ) {
     }
 
@@ -74,6 +78,8 @@ final class Tokens
             (new JWKFactory())->rsa(1024),
             (new JWKFactory())->oct(256),
             (new JWKFactory())->ec('P-384'),
+            (new JWKFactory())->okp('X25519'),
+            (new JWKFactory())->okp('Ed448'),
         );
     }
 
@@ -166,7 +172,8 @@ final class Tokens
         $algorithm = match ($alg) {
             'RS256' => new RS256(),
             'PS256' => new PS256(),
-            'EdDSA' => new EdDSA(),
+            'Ed25519' => new Ed25519(),
+            'EdDSA' => new EdDsaSigner(),
             'HS256' => new HS256(),
             'ES384' => new ES384(),
             default => new ES256(),

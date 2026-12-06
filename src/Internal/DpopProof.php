@@ -14,7 +14,7 @@ namespace Clavia\Sdk\Internal;
 use Clavia\Sdk\ReplayCache;
 use Jose\Component\Core\AlgorithmManager;
 use Jose\Component\Core\JWK;
-use Jose\Component\Signature\Algorithm\EdDSA;
+use Jose\Component\Signature\Algorithm\Ed25519;
 use Jose\Component\Signature\Algorithm\ES256;
 use Jose\Component\Signature\Algorithm\RS256;
 use Jose\Component\Signature\JWSVerifier;
@@ -44,9 +44,13 @@ use const JSON_THROW_ON_ERROR;
  * A DPoP proof checked as RFC 9449 §4.3 and §7 say, and as Clavia checks proofs to its own resources
  * (`CheckSenderConstraint`, clavia's `docs/design/dpop.md`):
  *
- * - `typ` `dpop+jwt`; the algorithm ES256, EdDSA or RS256, with a public key of the type it signs with in the
- *   header (`jwk`: P-256, Ed25519, or RSA of 2048 bits or more), never a private member, never PS256 (the library
- *   checks RSA-PSS in pure PHP, a second of CPU a proof: a forged one would be a cheap denial of service);
+ * - `typ` `dpop+jwt`; the algorithm ES256, Ed25519, EdDSA or RS256, with a public key of the type it signs with in
+ *   the header (`jwk`: P-256, Ed25519 for both Edwards names, or RSA of 2048 bits or more), whose own `alg`, if
+ *   any, is the header's (RFC 9864 §7); never a private member, never PS256 (the library checks RSA-PSS in pure PHP,
+ *   a second of CPU a proof: a forged one would be a cheap denial of service). `EdDSA` is RFC 8037's name for the
+ *   same signature as RFC 9864's `Ed25519`, deprecated by it (§4.1.2) and still accepted, as Clavia accepts it,
+ *   until Clavia's 1.0.0 (clavia's `docs/design/dpop.md` §12.2); the key's thumbprint, and so the binding, is the
+ *   same under either name;
  * - `htm` the request's method, `htu` the URL the API says the request is for (never one built from `Host`), both
  *   normalised;
  * - `iat` at most {@see DpopProof::LIFETIME_SECONDS} old and {@see DpopProof::SKEW_SECONDS} ahead;
@@ -59,8 +63,8 @@ use const JSON_THROW_ON_ERROR;
  */
 final class DpopProof
 {
-    /** The signature algorithms a proof may use, as a challenge's `algs` names them. */
-    public const array ALGORITHMS = ['ES256', 'EdDSA', 'RS256'];
+    /** The signature algorithms a proof may use, as a challenge's `algs` names them, in Clavia's order. */
+    public const array ALGORITHMS = ['ES256', 'Ed25519', 'EdDSA', 'RS256'];
 
     /** How old a proof's `iat` may be: Clavia's `CLAVIA_DPOP_PROOF_LIFETIME` default. */
     public const int LIFETIME_SECONDS = 60;
@@ -185,7 +189,7 @@ final class DpopProof
     }
 
     /** The algorithm \$alg names, when \$key is of the type it signs with; null otherwise. */
-    private static function algorithm(string $alg, JWK $key): ES256|EdDSA|RS256|null
+    private static function algorithm(string $alg, JWK $key): ES256|Ed25519|PolymorphicEdDsa|RS256|null
     {
         /** @var mixed $kty */
         $kty = $key->get('kty');
@@ -196,7 +200,8 @@ final class DpopProof
 
         return match (true) {
             $alg === 'ES256' && $kty === 'EC' && $crv === 'P-256' => new ES256(),
-            $alg === 'EdDSA' && $kty === 'OKP' && $crv === 'Ed25519' => new EdDSA(),
+            $alg === 'Ed25519' && $kty === 'OKP' && $crv === 'Ed25519' => new Ed25519(),
+            $alg === 'EdDSA' && $kty === 'OKP' && $crv === 'Ed25519' => new PolymorphicEdDsa(),
             $alg === 'RS256' && $kty === 'RSA' && is_string($modulus) && self::bytes($modulus) >= 256 => new RS256(),
             default => null,
         };

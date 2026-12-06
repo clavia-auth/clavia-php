@@ -15,7 +15,7 @@ use Clavia\Sdk\IssuerUnavailable;
 use Clavia\Sdk\KeySet;
 use Jose\Component\Core\AlgorithmManager;
 use Jose\Component\Core\JWK;
-use Jose\Component\Signature\Algorithm\EdDSA;
+use Jose\Component\Signature\Algorithm\Ed25519;
 use Jose\Component\Signature\Algorithm\ES256;
 use Jose\Component\Signature\Algorithm\ES384;
 use Jose\Component\Signature\Algorithm\ES512;
@@ -55,9 +55,13 @@ use const JSON_THROW_ON_ERROR;
  */
 final class Jws
 {
-    /** The signature algorithms a token may use: a key pair always, never `none` or a shared secret. */
+    /**
+     * The signature algorithms a token may use: a key pair always, never `none` or a shared secret. `Ed25519` and
+     * `EdDSA` are the same signature (RFC 9864 §2.2 names RFC 8037's `EdDSA` over Ed25519 fully, and deprecates the
+     * old name, §4.1.2): both are verified, over an Ed25519 key only.
+     */
     public const array ALGORITHMS = [
-        'ES256', 'ES384', 'ES512', 'EdDSA', 'PS256', 'PS384', 'PS512', 'RS256', 'RS384', 'RS512',
+        'ES256', 'ES384', 'ES512', 'Ed25519', 'EdDSA', 'PS256', 'PS384', 'PS512', 'RS256', 'RS384', 'RS512',
     ];
 
     /**
@@ -107,7 +111,7 @@ final class Jws
         }
 
         $key = is_string($kid) ? $keys->key($kid) : $keys->onlyKeyFor($alg);
-        if ($key === null || self::keyAlgorithm($key) !== $alg) {
+        if ($key === null || !in_array($alg, self::keyAlgorithms($key), true)) {
             return null;
         }
         $algorithm = self::algorithm($alg);
@@ -135,29 +139,31 @@ final class Jws
     }
 
     /**
-     * The algorithm a key is for: its `alg`, or, without one, the only one its type allows (`ES256` for P-256,
-     * `EdDSA` for Ed25519). An RSA key without `alg` could be `RS256` or `PS256`: it is taken as `RS256`, RFC 7518's
-     * default, and nothing else. Null for any other key.
+     * The algorithms a key is for: its `alg`, or, without one, those its type allows (`ES256` for P-256, `Ed25519`
+     * and `EdDSA` for Ed25519, RFC 9864 §5: the key is the same under either name). An RSA key without `alg` could be
+     * `RS256` or `PS256`: it is taken as `RS256`, RFC 7518's default, and nothing else. None for any other key.
+     *
+     * @return list<string>
      */
-    public static function keyAlgorithm(JWK $key): ?string
+    public static function keyAlgorithms(JWK $key): array
     {
         $alg = $key->has('alg') ? $key->get('alg') : null;
         if ($alg !== null) {
-            return is_string($alg) && in_array($alg, self::ALGORITHMS, true) ? $alg : null;
+            return is_string($alg) && in_array($alg, self::ALGORITHMS, true) ? [$alg] : [];
         }
         /** @var mixed $crv */
         $crv = $key->has('crv') ? $key->get('crv') : null;
 
         return match ($key->get('kty')) {
             'EC' => match ($crv) {
-                'P-256' => 'ES256',
-                'P-384' => 'ES384',
-                'P-521' => 'ES512',
-                default => null,
+                'P-256' => ['ES256'],
+                'P-384' => ['ES384'],
+                'P-521' => ['ES512'],
+                default => [],
             },
-            'OKP' => $crv === 'Ed25519' ? 'EdDSA' : null,
-            'RSA' => 'RS256',
-            default => null,
+            'OKP' => $crv === 'Ed25519' ? ['Ed25519', 'EdDSA'] : [],
+            'RSA' => ['RS256'],
+            default => [],
         };
     }
 
@@ -167,7 +173,8 @@ final class Jws
             'ES256' => new ES256(),
             'ES384' => new ES384(),
             'ES512' => new ES512(),
-            'EdDSA' => new EdDSA(),
+            'Ed25519' => new Ed25519(),
+            'EdDSA' => new PolymorphicEdDsa(),
             'PS256' => new PS256(),
             'PS384' => new PS384(),
             'PS512' => new PS512(),

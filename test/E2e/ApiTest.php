@@ -171,6 +171,27 @@ final class ApiTest extends TestCase
         );
     }
 
+    public function testAnEd25519BoundTokenIsUsedWithEd25519AndEdDsaProofsFromTheSameKey(): void
+    {
+        // Clavia binds the token to the key of an Ed25519 proof (RFC 9864 §2.2); a client still naming its key EdDSA
+        // (RFC 8037 §3.1, deprecated by RFC 9864 §4.1.2) uses it too, the thumbprint being the same (RFC 9864 §5).
+        $prover = Prover::edwards();
+        $bound = $this->machineToken(self::$dpopMachine, self::$jwtApi, $prover);
+        $url = self::$jwtExample->url . '/reports';
+
+        foreach (['Ed25519', 'EdDSA'] as $alg) {
+            $proof = $prover->proof(RequestMethodInterface::METHOD_GET, $url, $bound, alg: $alg);
+
+            $answer = $this->call(self::$jwtExample, 'DPoP ' . $bound, ['DPoP' => $proof]);
+            self::assertSame(
+                StatusCodeInterface::STATUS_OK,
+                $answer->getStatusCode(),
+                $alg . ': ' . $this->explain($answer),
+            );
+            self::assertSame(true, self::json($answer)['bound'] ?? null);
+        }
+    }
+
     public function testATokenForAnotherApiAndATamperedOneAreRefused(): void
     {
         $forOther = $this->call(self::$jwtExample, 'Bearer ' . $this->machineToken(self::$machine, self::$opaqueApi));
@@ -211,7 +232,7 @@ final class ApiTest extends TestCase
             'authorization_servers' => [Stack::ISSUER],
             'scopes_supported' => ['read:reports', 'write:reports'],
             'bearer_methods_supported' => ['header'],
-            'dpop_signing_alg_values_supported' => ['ES256', 'EdDSA', 'RS256'],
+            'dpop_signing_alg_values_supported' => ['ES256', 'Ed25519', 'EdDSA', 'RS256'],
         ], self::json($metadata));
     }
 

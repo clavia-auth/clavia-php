@@ -27,7 +27,7 @@ use InvalidArgumentException;
 
 /**
  * Clavia's Management API (clavia's `docs/design/sdks.md` §5.7): one method per operation of the document of Clavia
- * 0.6.1, grouped by tag, such as `$clavia->users()->create([...])`. Every call takes the client's own token
+ * 0.7.0, grouped by tag, such as `$clavia->users()->create([...])`. Every call takes the client's own token
  * ({@see ClientCredentials}), and answers what the API answered, as the array shapes of {@see Schemas} say, or throws a
  * {@see ManagementError}. A `401` with an expired or refused token takes a new token and is sent again, once; nothing
  * else is retried (a `429` is the caller's to wait out, its `retryAfter`), and no redirect is followed. Server-side
@@ -53,7 +53,7 @@ use InvalidArgumentException;
 final readonly class ManagementClient
 {
     /** The Clavia release whose Management API this client is generated from. */
-    public const string RELEASE = '0.6.1';
+    public const string RELEASE = '0.7.0';
 
     /** Every scope the Management API defines, with what it allows. */
     public const array SCOPES = [

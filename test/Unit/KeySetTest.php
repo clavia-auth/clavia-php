@@ -221,6 +221,8 @@ final class KeySetTest extends TestCase
 
         self::assertSame('RSA', $keys->onlyKeyFor('RS256')?->get('kty'));
         self::assertSame('EC', $keys->onlyKeyFor('ES256')?->get('kty'));
+        // An Ed25519 key without alg is for both names of its one algorithm (RFC 9864 §5).
+        self::assertSame('OKP', $keys->onlyKeyFor('Ed25519')?->get('kty'));
         self::assertSame('OKP', $keys->onlyKeyFor('EdDSA')?->get('kty'));
         // An RSA key without alg is for RS256 alone: a header asking for PS256 finds none.
         self::assertNull($keys->onlyKeyFor('PS256'));

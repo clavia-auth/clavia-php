@@ -322,7 +322,7 @@ final class ManagementClientTest extends TestCase
             $this->credentials(environment: Environment::Development),
         );
 
-        self::assertSame('0.6.1', $client::RELEASE);
+        self::assertSame('0.7.0', $client::RELEASE);
     }
 
     public function testItStatesItsReleaseAndScopesAndAnOperationsClassPerTag(): void

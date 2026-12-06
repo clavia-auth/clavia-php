@@ -18,6 +18,7 @@ use Jose\Component\Core\JWK;
 use function array_is_list;
 use function array_key_exists;
 use function count;
+use function in_array;
 use function is_array;
 use function is_int;
 use function is_string;
@@ -35,8 +36,8 @@ use function is_string;
  *
  * A token that names no key is verified by {@see KeySet::onlyKeyFor()}: the set's one signing key for the token's
  * algorithm, when it holds exactly one, as OpenID Connect Core §10.1 allows (a `kid` is required only where several
- * keys could be meant). A key is for the algorithm its own `alg` names, or the only one its type allows
- * ({@see Jws::keyAlgorithm()}), never the one a header names. A key published without a `kid` is kept for that, and
+ * keys could be meant). A key is for the algorithm its own `alg` names, or those its type allows
+ * ({@see Jws::keyAlgorithms()}), never the one a header names. A key published without a `kid` is kept for that, and
  * is never picked by {@see KeySet::key()}.
  *
  * {@see KeySet::known()} is the same set for a check that must not wait for the issuer: a back-channel logout token,
@@ -137,7 +138,7 @@ final class KeySet
         return $this->lookup(static function (array $keys) use ($alg): ?array {
             $found = [];
             foreach ($keys as $key) {
-                if (Jws::keyAlgorithm(new JWK($key)) === $alg) {
+                if (in_array($alg, Jws::keyAlgorithms(new JWK($key)), true)) {
                     $found[] = $key;
                 }
             }

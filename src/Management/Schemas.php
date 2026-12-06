@@ -12,7 +12,7 @@ declare(strict_types=1);
 namespace Clavia\Sdk\Management;
 
 /**
- * The schemas of the Management API of Clavia 0.6.1, as Psalm array shapes: what each operation of
+ * The schemas of the Management API of Clavia 0.7.0, as Psalm array shapes: what each operation of
  * {@see ManagementClient} takes and answers. A field that is not required may be left out (`name?:`), a sealed shape
  * takes no field it does not name, and one that ends with `...` may hold more.
  *
@@ -128,6 +128,7 @@ namespace Clavia\Sdk\Management;
  *         |'user.signed_up'
  *         |'user.email_verified'
  *         |'user.password_reset'
+ *         |'user.password_removed'
  *         |'user.password_link_sent'
  *         |'user.exported'
  *         |'role.created'
@@ -453,6 +454,7 @@ namespace Clavia\Sdk\Management;
  *     initiate_login_uri: string|null,
  *     logo_version: string|null,
  *     registration: array{
+ *         access: 'protected'|'open',
  *         initial_access_token_id: string|null,
  *         registered_at: string,
  *     }|null,
@@ -484,6 +486,7 @@ namespace Clavia\Sdk\Management;
  *     initiate_login_uri: string|null,
  *     logo_version: string|null,
  *     registration: array{
+ *         access: 'protected'|'open',
  *         initial_access_token_id: string|null,
  *         registered_at: string,
  *     }|null,
@@ -543,6 +546,7 @@ namespace Clavia\Sdk\Management;
  *     is_system: bool,
  *     enforce_policies: EnforcePolicies,
  *     allow_skipping_consent: AllowSkippingConsent,
+ *     allow_openly_registered_clients: AllowOpenlyRegisteredClients,
  *     access_token_format: AccessTokenFormat,
  *     mfa_policy: MfaPolicy,
  *     created_at: string,
@@ -561,7 +565,8 @@ namespace Clavia\Sdk\Management;
  * }
  * @psalm-type EnforcePolicies = bool
  * @psalm-type AllowSkippingConsent = bool
- * @psalm-type MfaPolicy = 'optional'|'required'
+ * @psalm-type AllowOpenlyRegisteredClients = bool
+ * @psalm-type MfaPolicy = 'optional'|'required'|'phishing_resistant'
  * @psalm-type AccessTokenFormat = 'opaque'|'jwt'
  * @psalm-type ResourceServerCreate = array{
  *     identifier: string,
@@ -569,6 +574,7 @@ namespace Clavia\Sdk\Management;
  *     permissions?: list<PermissionInput>,
  *     enforce_policies?: bool,
  *     allow_skipping_consent?: bool,
+ *     allow_openly_registered_clients?: bool,
  *     access_token_format?: 'opaque'|'jwt',
  *     mfa_policy?: MfaPolicy,
  * }
@@ -577,6 +583,7 @@ namespace Clavia\Sdk\Management;
  *     permissions?: list<PermissionInput>,
  *     enforce_policies?: bool,
  *     allow_skipping_consent?: bool,
+ *     allow_openly_registered_clients?: bool,
  *     access_token_format?: AccessTokenFormat,
  *     mfa_policy?: MfaPolicy,
  *     claims?: list<ClaimMapping>,
@@ -666,6 +673,7 @@ namespace Clavia\Sdk\Management;
  *     allow_sign_up: bool,
  *     require_verified_email: bool,
  *     require_provisioning: bool,
+ *     offer_passkeys: bool,
  *     configured: bool,
  *     usable: bool,
  *     oidc_issuer: string|null,
@@ -723,6 +731,7 @@ namespace Clavia\Sdk\Management;
  *     allow_sign_up?: bool,
  *     require_verified_email?: bool,
  *     require_provisioning?: bool,
+ *     offer_passkeys?: bool,
  *     oidc_issuer?: string,
  *     oidc_client_id?: string,
  *     oidc_client_secret?: string,
@@ -736,6 +745,7 @@ namespace Clavia\Sdk\Management;
  *     allow_sign_up?: bool,
  *     require_verified_email?: bool,
  *     require_provisioning?: bool,
+ *     offer_passkeys?: bool,
  *     oidc_issuer?: string,
  *     oidc_client_id?: string,
  *     oidc_client_secret?: string,
