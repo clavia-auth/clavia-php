@@ -49,6 +49,7 @@ use function array_map;
 use function array_unique;
 use function array_values;
 use function array_key_last;
+use function count;
 use function explode;
 use function http_build_query;
 use function json_encode;
@@ -589,7 +590,6 @@ final class SessionTest extends TestCase
         yield 'a refresh token that is no string' => [['refresh_token' => 7]];
         yield 'a scope that is no string' => [['scope' => ['openid']]];
         yield 'an empty ID token' => [['id_token' => '']];
-        yield 'an ID token that is no JWT' => [['id_token' => 'not-a-jwt']];
     }
 
     /** @param array<string, mixed> $answer */
@@ -607,27 +607,116 @@ final class SessionTest extends TestCase
         self::assertNotNull($this->authentication->session($request));
     }
 
-    /** @return iterable<string, array{array{claims?: array<string, mixed>, signedWith?: string}}> */
+    /**
+     * An ID token a refresh returns that fails the sign-in's checks, or OpenID Connect Core §12.2's against the one it
+     * replaces, with the check it fails.
+     *
+     * @return iterable<string, array{array{claims?: array<string, mixed>, signedWith?: string}, string}>
+     */
     public static function badIdTokens(): iterable
     {
-        yield 'naming someone else' => [['claims' => ['sub' => 'usr_someone_else']]];
-        yield 'signed by a key the issuer never published' => [['signedWith' => 'foreign']];
-        yield 'for another client' => [['claims' => ['aud' => 'another-app']]];
-        yield 'from another issuer' => [['claims' => ['iss' => 'https://elsewhere.example.test']]];
-        yield 'expired' => [['claims' => ['exp' => 1]]];
+        yield 'naming someone else' => [['claims' => ['sub' => 'usr_someone_else']], 'subject'];
+        yield 'signed by a key the issuer never published' => [['signedWith' => 'foreign'], 'signature'];
+        yield 'signed in another algorithm than the client\'s' => [['signedWith' => 'ec'], 'signature'];
+        yield 'for another client' => [['claims' => ['aud' => 'another-app']], 'audience'];
+        yield 'for this client and another' => [
+            ['claims' => ['aud' => ['app', 'reports'], 'azp' => 'app']],
+            'audience',
+        ];
+        yield 'with an azp the first had not' => [['claims' => ['azp' => 'app']], 'azp'];
+        yield 'from another issuer' => [['claims' => ['iss' => 'https://elsewhere.example.test']], 'issuer'];
+        yield 'expired' => [['claims' => ['exp' => 1]], 'exp'];
+        yield 'from a later sign-in' => [['claims' => ['auth_time' => 1]], 'auth_time'];
+        yield 'without the auth_time the first had' => [['claims' => ['auth_time' => null]], 'auth_time'];
     }
 
     /** @param array{claims?: array<string, mixed>, signedWith?: string} $tampering */
     #[DataProvider('badIdTokens')]
-    public function testARefreshedIdTokenThatDoesNotCheckOutIsRefusedAndTheSessionKept(array $tampering): void
-    {
+    public function testARefreshedIdTokenThatFailsItsChecksEndsTheSessionAndRevokesTheNewRefreshToken(
+        array $tampering,
+        string $check,
+    ): void {
         [$request, $handle] = $this->signIn();
-        $before = $this->stored($handle);
         $this->clock->advance(240);
         $this->provider->idToken = $tampering;
 
-        self::assertSame(SignInRefusal::ProviderError, $this->refusal($request)->reason);
-        self::assertSame($before?->tokens->accessToken, $this->stored($handle)?->tokens->accessToken);
+        self::assertNull($this->authentication->accessToken($request));
+
+        self::assertSame(1, $this->refreshes());
+        self::assertNull($this->sessions->read($this->keyOf($handle)));
+        self::assertNull($this->authentication->session($request));
+        self::assertNull($this->authentication->idToken($request));
+        $this->assertTheRefreshedTokenWasRevoked();
+        $this->assertEndedBy('provider_error', $check);
+    }
+
+    public function testARefreshedIdTokenThatIsNoJwtEndsTheSession(): void
+    {
+        [$request, $handle] = $this->signIn();
+        $this->clock->advance(240);
+        $this->provider->tokenAnswer = ['id_token' => 'not-a-jwt'];
+
+        self::assertNull($this->authentication->accessToken($request));
+
+        self::assertNull($this->sessions->read($this->keyOf($handle)));
+        $this->assertTheRefreshedTokenWasRevoked();
+        $this->assertEndedBy('provider_error', 'signature');
+    }
+
+    public function testARefreshedIdTokenWhoseKeysCannotBeReadEndsTheSession(): void
+    {
+        [$request, $handle] = $this->signIn();
+        $this->clock->advance(240);
+        // Another process, which holds none of the issuer's keys, and cannot fetch them.
+        $this->configure(static fn (Settings $settings): Settings => $settings);
+        $this->provider->down = [FakeProvider::JWKS];
+
+        self::assertNull($this->authentication->accessToken($request));
+
+        self::assertNull($this->sessions->read($this->keyOf($handle)));
+        $this->assertTheRefreshedTokenWasRevoked();
+        $this->assertEndedBy('unreachable', 'keys');
+    }
+
+    public function testARefreshedIdTokenNamingTheSameSignInIsKept(): void
+    {
+        [$request, $handle] = $this->signIn();
+        $first = (string) $this->stored($handle)?->tokens->idToken;
+        $this->clock->advance(240);
+        // The same audience, written as a list: the same, as RFC 7519 §4.1.3 reads it.
+        $this->provider->idToken = ['claims' => ['aud' => ['app']]];
+
+        self::assertMatchesRegularExpression('/^at_/', (string) $this->authentication->accessToken($request));
+
+        $kept = $this->authentication->idToken($request);
+        self::assertNotNull($kept);
+        self::assertNotSame($first, $kept);
+        self::assertSame($kept, $this->stored($handle)?->tokens->idToken);
+        self::assertSame([], $this->provider->revokedTokens);
+    }
+
+    private function assertTheRefreshedTokenWasRevoked(): void
+    {
+        // The refresh token the refresh returned, rotated: the one before it was spent by the refresh itself.
+        $revoked = $this->provider->revokedTokens;
+        self::assertCount(1, $revoked);
+        self::assertMatchesRegularExpression('/^rt_/', $revoked[0]);
+        self::assertNotContains($revoked[0], array_map(
+            static fn (array $request): string => (string) ($request['form']['refresh_token'] ?? ''),
+            $this->provider->requestsTo(FakeProvider::TOKEN),
+        ));
+    }
+
+    private function assertEndedBy(string $reason, string $check): void
+    {
+        $ended = array_values(array_filter(
+            $this->logger->lines,
+            static fn (array $line): bool => $line['message']
+                === 'A session ended: the ID token a refresh returned failed its {check} check.',
+        ));
+        self::assertCount(1, $ended);
+        self::assertSame(LogLevel::WARNING, $ended[0]['level']);
+        self::assertSame(['kind' => 'SignInRefused', 'reason' => $reason, 'check' => $check], $ended[0]['context']);
     }
 
     public function testARefreshedIdTokenNeedsNoNonce(): void
@@ -637,6 +726,75 @@ final class SessionTest extends TestCase
         $this->provider->idToken = ['claims' => ['nonce' => 'whatever-it-is']];
 
         self::assertMatchesRegularExpression('/^at_/', (string) $this->authentication->accessToken($request));
+    }
+
+    // idToken()
+
+    public function testItHandsOutTheSessionsIdToken(): void
+    {
+        [$request, $handle] = $this->signIn();
+
+        $idToken = $this->authentication->idToken($request);
+
+        self::assertNotNull($idToken);
+        self::assertSame($this->stored($handle)?->tokens->idToken, $idToken);
+        self::assertSame(3, count(explode('.', $idToken)));
+    }
+
+    public function testThereIsNoIdTokenWithoutASession(): void
+    {
+        self::assertNull($this->authentication->idToken($this->get(self::APP . '/reports')));
+    }
+
+    public function testThereIsNoIdTokenOnceTheSessionEnded(): void
+    {
+        $this->configure(
+            static fn (Settings $settings): Settings => $settings->withAbsoluteLifetime(300)->withIdleLifetime(300),
+        );
+        [$request, $handle] = $this->signIn();
+        $this->clock->advance(300);
+
+        self::assertNull($this->authentication->idToken($request));
+        self::assertNull($this->sessions->read($this->keyOf($handle)));
+    }
+
+    public function testItHandsOutTheIdTokenPastItsExpiryAndRefreshesNothing(): void
+    {
+        [$request, $handle] = $this->signIn();
+        $idToken = $this->stored($handle)?->tokens->idToken;
+        // Past the ID token's exp and the access token's: still the record of the sign-in.
+        $this->clock->advance(600);
+
+        self::assertSame($idToken, $this->authentication->idToken($request));
+        self::assertSame(0, $this->refreshes());
+        self::assertSame($this->clock->now()->getTimestamp(), $this->stored($handle)?->lastSeenAt, 'read as session()');
+    }
+
+    public function testARefreshWithoutAnIdTokenKeepsTheOldOne(): void
+    {
+        $this->provider->refreshIdToken = false;
+        [$request, $handle] = $this->signIn();
+        $idToken = $this->authentication->idToken($request);
+        $this->clock->advance(240);
+
+        self::assertNotNull($this->authentication->accessToken($request));
+
+        self::assertSame(1, $this->refreshes());
+        self::assertSame($idToken, $this->authentication->idToken($request));
+    }
+
+    public function testARefreshWithAnIdTokenKeepsTheNewOne(): void
+    {
+        [$request, $handle] = $this->signIn();
+        $idToken = $this->authentication->idToken($request);
+        $this->clock->advance(240);
+
+        self::assertNotNull($this->authentication->accessToken($request));
+
+        $kept = $this->authentication->idToken($request);
+        self::assertNotNull($kept);
+        self::assertNotSame($idToken, $kept);
+        self::assertSame($kept, $this->stored($handle)?->tokens->idToken);
     }
 
     public function testASessionWithoutARefreshTokenEndsWithItsAccessToken(): void

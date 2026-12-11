@@ -160,6 +160,7 @@ $routes = new Routes($authentication);
 // in a handler
 $session = $authentication->session($request);           // ?CurrentSession: $session->person->sub, ->name, ->email
 $token = $authentication->accessToken($request);          // ?string, refreshed first when it is due
+$idToken = $authentication->idToken($request);            // ?string, the sign-in's proof; never refreshed
 
 // calling an API with the session's token: Bearer, or DPoP with a proof (Settings::withDpop())
 try {
