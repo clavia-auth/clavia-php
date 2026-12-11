@@ -28,6 +28,7 @@ use Clavia\Sdk\ReplayCache;
 use Closure;
 use Fig\Http\Message\StatusCodeInterface;
 use InvalidArgumentException;
+use JsonException;
 use LogicException;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Message\RequestInterface;
@@ -53,11 +54,13 @@ use function in_array;
 use function is_array;
 use function is_int;
 use function is_string;
+use function json_decode;
 use function json_encode;
 use function max;
 use function min;
 use function preg_match;
 use function random_bytes;
+use function sort;
 use function str_contains;
 use function strtolower;
 use function trim;
@@ -88,6 +91,9 @@ use const PHP_QUERY_RFC3986;
  *   from the session read again, and only if it is still due: however many requests ask at once, in however many
  *   processes, the refresh token is presented once (§7), and those that waited take the new tokens. The handle,
  *   and so the cookie, never changes.
+ * - {@see Authentication::idToken()} hands out the session's ID token, as the issuer returned it at sign-in or at the
+ *   last refresh that sent one: the proof of the sign-in to this client, to pass as `id_token_hint` or to show the
+ *   person their own session. It refreshes nothing, and is never a credential for an API.
  * - {@see Authentication::send()} calls an API with it, as `@clavia-auth/core`'s `clavia.fetch()` does: the token
  *   attached as `Bearer`, or with `dpop` on as `DPoP` with a proof by the session's key (RFC 9449 §7); a step-up the
  *   API asks for raised as {@see StepUpRequired}.
@@ -141,6 +147,7 @@ use const PHP_QUERY_RFC3986;
  *
  * $session = $authentication->session($request);       // a CurrentSession, or null: send the person to sign in
  * $token = $authentication->accessToken($request);     // a string, or null; SignInRefused when the issuer fails
+ * $idToken = $authentication->idToken($request);       // a string, or null; never refreshed, never for an API
  * $answer = $authentication->send($request, $factory->createRequest('GET', 'https://reports.example.com/api'));
  * ```
  *
@@ -352,6 +359,37 @@ final class Authentication
     }
 
     /**
+     * The ID token of the session on \$request, compact, as the issuer returned it at sign-in or at the last refresh
+     * that sent one (checked then, OpenID Connect Core §3.1.3.7 and §12.2), or null when there is no session (as
+     * {@see Authentication::session()}, which this reads the session as). Server-side only: never send it to the
+     * browser.
+     *
+     * It proves the sign-in to this client: its `aud` is the client, not an API. Pass it as `id_token_hint`, or read
+     * it to show the person their own session; never send it to an API as a credential: {@see Authentication::send()}
+     * attaches the access token only, and an API that checks its tokens refuses an ID token.
+     *
+     * It takes no lock and refreshes nothing: the token may be past its `exp`, and still records the sign-in (OpenID
+     * Connect Core §2).
+     *
+     * Example:
+     *
+     * ```php
+     * $idToken = $authentication->idToken($request);   // ?string
+     * if ($idToken !== null) {
+     *     $location = 'https://other.example.com/logout?' . http_build_query(['id_token_hint' => $idToken]);
+     * }
+     * ```
+     *
+     * @throws RuntimeException when the session store cannot answer
+     */
+    public function idToken(ServerRequestInterface $request): ?string
+    {
+        $found = $this->find($request);
+
+        return $found === null ? null : $found[1]->tokens->idToken;
+    }
+
+    /**
      * \$call sent to an API with the access token of the session on \$request, through the SDK's PSR-18 client: the
      * PSR-18 counterpart of `@clavia-auth/core`'s `clavia.fetch()`. The token is the one
      * {@see Authentication::accessToken()} hands out, refreshed first when due, under the session's lock.
@@ -441,7 +479,7 @@ final class Authentication
                 return null;
             }
             try {
-                $tokens = $this->refresh($current, $current->tokens->refreshToken);
+                $tokens = $this->refresh($key, $current, $current->tokens->refreshToken);
             } catch (SignInRefused $refused) {
                 $this->http->logger()->warning('A refresh was refused: {reason}.', [
                     'kind' => $refused->kind()->value,
@@ -452,12 +490,6 @@ final class Authentication
                 throw $refused;
             }
             if ($tokens === null) {
-                $this->sessions->destroy($key);
-                $this->http->logger()->info('A session ended: the issuer refused its refresh token.', [
-                    'kind' => ErrorKind::SignInRefused->value,
-                    'code' => 'invalid_grant',
-                ]);
-
                 return null;
             }
             $this->save($key, $current->withTokens($tokens)->seenAt($this->http->now()));
@@ -713,14 +745,18 @@ final class Authentication
     }
 
     /**
-     * New tokens for \$session by its refresh token (RFC 6749 §6), or null when the issuer refuses it (`invalid_grant`)
-     * and the session must end. What the issuer does not send again is kept: the refresh token when it does not
-     * rotate it, the ID token, the scopes. A new ID token is checked as at sign-in, nonce aside, and must name the
-     * same person (OpenID Connect Core §12.2).
+     * New tokens for \$session by its refresh token (RFC 6749 §6), or null once the session under \$key is ended: the
+     * issuer refused the refresh token (`invalid_grant`), or sent an ID token that fails its checks. What the issuer
+     * does not send again is kept: the refresh token when it does not rotate it, the ID token, the scopes.
+     *
+     * A new ID token is checked as at sign-in, `nonce` aside, then against the one it replaces (OpenID Connect Core
+     * §12.2, clavia's `docs/design/sdks.md` §5.2). One that fails ends the session: the refresh token was spent, so it
+     * cannot go on with the old tokens, and an issuer that names another person at a refresh is not one to go on with
+     * at all. The refresh token it sent is revoked, best effort, as at sign-out.
      *
      * @throws SignInRefused on any other failure: the refresh token was not spent
      */
-    private function refresh(Session $session, #[SensitiveParameter] string $refreshToken): ?TokenSet
+    private function refresh(string $key, Session $session, #[SensitiveParameter] string $refreshToken): ?TokenSet
     {
         $document = $this->document();
         $tokenEndpoint = $document->endpoint(self::TOKEN) ?? throw self::providerError();
@@ -729,7 +765,7 @@ final class Authentication
             'refresh_token' => $refreshToken,
         ], false);
         // With DPoP, a proof by the session's key: the new access token is bound to it (RFC 9449 §5).
-        $key = $session->tokens->dpopKey;
+        $dpopKey = $session->tokens->dpopKey;
         try {
             [$answer] = $this->call(fn (): array => $this->http->postForm(
                 self::TOKEN,
@@ -737,10 +773,16 @@ final class Authentication
                 $form,
                 $headers,
                 StatusCodeInterface::STATUS_OK,
-                $this->dpop($key),
+                $this->dpop($dpopKey),
             ));
         } catch (SignInRefused $refused) {
             if ($refused->errorCode === 'invalid_grant') {
+                $this->sessions->destroy($key);
+                $this->http->logger()->info('A session ended: the issuer refused its refresh token.', [
+                    'kind' => ErrorKind::SignInRefused->value,
+                    'code' => 'invalid_grant',
+                ]);
+
                 return null;
             }
 
@@ -761,7 +803,7 @@ final class Authentication
             !is_string($accessToken)
             || $accessToken === ''
             || !is_string($tokenType)
-            || strtolower($tokenType) !== self::tokenType($key)
+            || strtolower($tokenType) !== self::tokenType($dpopKey)
             || !is_int($expiresIn)
             || $expiresIn < 0
             || ($refresh !== null && $rotated === null)
@@ -770,8 +812,19 @@ final class Authentication
         ) {
             throw self::providerError();
         }
-        if ($idToken !== null && $this->idTokenClaims($idToken, null, $document)['sub'] !== $session->person->sub) {
-            throw self::providerError();
+        $failed = $idToken === null
+            ? null
+            : $this->refreshedIdTokenFails($idToken, $session->tokens->idToken, $document);
+        if ($failed !== null) {
+            // Ended first: whatever happens next, the session is gone here.
+            $this->sessions->destroy($key);
+            $this->http->logger()->warning(
+                'A session ended: the ID token a refresh returned failed its {check} check.',
+                ['kind' => ErrorKind::SignInRefused->value, 'reason' => $failed[0]->value, 'check' => $failed[1]],
+            );
+            $this->revoke($document, $rotated ?? $refreshToken);
+
+            return null;
         }
 
         return TokenSet::issued(
@@ -782,7 +835,7 @@ final class Authentication
             $idToken ?? $session->tokens->idToken,
             $scope === null ? $session->tokens->scopes : self::scopes($scope),
             // The same key for the session's whole life: every process that opens it proves with it.
-            $key,
+            $dpopKey,
         );
     }
 
@@ -1017,6 +1070,62 @@ final class Authentication
         ?string $expectedNonce,
         DiscoveryDocument $document,
     ): array {
+        $checked = $this->checkedIdToken($idToken, $expectedNonce, $document);
+        if (is_string($checked)) {
+            throw self::providerError();
+        }
+
+        return $checked;
+    }
+
+    /**
+     * Why an ID token a refresh returned fails, as `[reason, check]`, or null when it holds (clavia's
+     * `docs/design/sdks.md` §5.2): checked as at sign-in but for `nonce` ({@see Authentication::idTokenClaims()}),
+     * then against \$previous, the one it replaces, as OpenID Connect Core §12.2 requires: the same `iss`, `sub`, `aud`
+     * and `azp`, and the same `auth_time` when \$previous had one. Keys that cannot be read fail it too: the refresh
+     * token was spent, and the tokens that came with it cannot be vouched for.
+     *
+     * @return array{SignInRefusal, non-empty-string}|null
+     */
+    private function refreshedIdTokenFails(
+        #[SensitiveParameter] string $idToken,
+        #[SensitiveParameter] string $previous,
+        DiscoveryDocument $document,
+    ): ?array {
+        try {
+            $claims = $this->checkedIdToken($idToken, null, $document);
+        } catch (SignInRefused $refused) {
+            return [$refused->reason, 'keys'];
+        }
+        if (is_string($claims)) {
+            return [SignInRefusal::ProviderError, $claims];
+        }
+        // The session's own ID token, from its sealed record: checked when it was taken.
+        $old = self::payload($previous);
+        $check = match (true) {
+            $old === null => 'previous',
+            ($claims['iss'] ?? null) !== ($old['iss'] ?? null) => 'issuer',
+            ($claims['sub'] ?? null) !== ($old['sub'] ?? null) => 'subject',
+            self::audiences($claims['aud'] ?? null) !== self::audiences($old['aud'] ?? null) => 'audience',
+            ($claims['azp'] ?? null) !== ($old['azp'] ?? null) => 'azp',
+            array_key_exists('auth_time', $old) && ($claims['auth_time'] ?? null) !== $old['auth_time'] => 'auth_time',
+            default => null,
+        };
+
+        return $check === null ? null : [SignInRefusal::ProviderError, $check];
+    }
+
+    /**
+     * An ID token's claims once checked ({@see Authentication::idTokenClaims()}), or the check it fails.
+     *
+     * @return array<string, mixed>|non-empty-string
+     * @throws SignInRefused when the issuer's keys cannot be read
+     */
+    private function checkedIdToken(
+        #[SensitiveParameter] string $idToken,
+        ?string $expectedNonce,
+        DiscoveryDocument $document,
+    ): array|string {
         $verified = $this->call(
             fn (): ?array => Jws::verified(
                 $idToken,
@@ -1028,7 +1137,7 @@ final class Authentication
             ),
         );
         if ($verified === null) {
-            throw self::providerError();
+            return 'signature';
         }
         $claims = $verified[1];
 
@@ -1039,32 +1148,76 @@ final class Authentication
         $audiences = is_string($aud) ? [$aud] : (is_array($aud) && array_is_list($aud) ? $aud : null);
         /** @var mixed $azp */
         $azp = $claims['azp'] ?? null;
+        /** @var mixed $exp */
         $exp = $claims['exp'] ?? null;
+        /** @var mixed $iat */
         $iat = $claims['iat'] ?? null;
+        /** @var mixed $nbf */
         $nbf = $claims['nbf'] ?? null;
+        /** @var mixed $sub */
         $sub = $claims['sub'] ?? null;
         /** @var mixed $nonce */
         $nonce = $claims['nonce'] ?? null;
-        if (
-            ($claims['iss'] ?? null) !== $document->issuer
-            || $audiences === null
-            || !in_array($clientId, $audiences, true)
-            || (count($audiences) > 1 && $azp === null)
-            || ($azp !== null && $azp !== $clientId)
-            || !is_int($exp)
-            || $now >= $exp + self::LEEWAY
-            || !is_int($iat)
-            || $iat > $now + self::LEEWAY
-            || ($nbf !== null && (!is_int($nbf) || $nbf > $now + self::LEEWAY))
-            || (array_key_exists('auth_time', $claims) && !is_int($claims['auth_time']))
-            || !is_string($sub)
-            || $sub === ''
-            || ($expectedNonce !== null && (!is_string($nonce) || !hash_equals($expectedNonce, $nonce)))
-        ) {
-            throw self::providerError();
+        $check = match (true) {
+            ($claims['iss'] ?? null) !== $document->issuer => 'issuer',
+            $audiences === null, !in_array($clientId, $audiences, true) => 'audience',
+            count($audiences) > 1 && $azp === null, $azp !== null && $azp !== $clientId => 'azp',
+            !is_int($exp), $now >= $exp + self::LEEWAY => 'exp',
+            !is_int($iat), $iat > $now + self::LEEWAY => 'iat',
+            $nbf !== null && (!is_int($nbf) || $nbf > $now + self::LEEWAY) => 'nbf',
+            array_key_exists('auth_time', $claims) && !is_int($claims['auth_time']) => 'auth_time',
+            !is_string($sub), $sub === '' => 'subject',
+            $expectedNonce !== null && (!is_string($nonce) || !hash_equals($expectedNonce, $nonce)) => 'nonce',
+            default => null,
+        };
+
+        return $check ?? $claims;
+    }
+
+    /**
+     * A compact JWS's claims, read without checking its signature: only for a token this client checked when it took
+     * it, such as the session's ID token from its sealed record.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function payload(#[SensitiveParameter] string $token): ?array
+    {
+        $parts = explode('.', $token);
+        $json = count($parts) === 3 ? Base64Url::decode($parts[1]) : null;
+        if ($json === null) {
+            return null;
+        }
+        try {
+            /** @var mixed $claims */
+            $claims = json_decode($json, true, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+        if (!is_array($claims) || array_is_list($claims)) {
+            return null;
         }
 
+        /** @var array<string, mixed> $claims */
         return $claims;
+    }
+
+    /**
+     * An `aud` as the sorted list of its values, a single string as a list of one (RFC 7519 §4.1.3), so two ID tokens
+     * naming the same audiences compare equal; null when it is neither.
+     *
+     * @return list<mixed>|null
+     */
+    private static function audiences(mixed $aud): ?array
+    {
+        if (is_string($aud)) {
+            return [$aud];
+        }
+        if (!is_array($aud) || !array_is_list($aud)) {
+            return null;
+        }
+        sort($aud);
+
+        return $aud;
     }
 
     /**

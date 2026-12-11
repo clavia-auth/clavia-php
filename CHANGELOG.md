@@ -5,6 +5,23 @@ All notable changes to this package are recorded here. It follows
 
 ## [Unreleased]
 
+### Added
+
+- `Authentication::idToken()` (#65, clavia's `docs/design/sdks.md` §5.2, §6): the session's compact ID token, or null
+  without a session. It reads the session as `session()` does, takes no lock and refreshes nothing: an ID token past
+  its `exp` still records the sign-in. It proves the sign-in to this client, to pass as `id_token_hint` or to show
+  the person their own session; it is not a credential for an API, and `send()` still attaches the access token only.
+
+### Changed
+
+- An ID token a refresh returns is checked as at sign-in but for `nonce`, then against the one it replaces as OpenID
+  Connect Core §12.2 requires: the same `iss`, `sub`, `aud` and `azp`, and the same `auth_time` when the old one had
+  one. One that passes replaces the old; a refresh without one keeps the old. One that fails now ends the session, as
+  `invalid_grant` does (`accessToken()` and `send()` return null), logged as `provider_error` by the check that
+  failed, and the refresh token the issuer sent with it is revoked, best effort. Until now it threw `provider_error`
+  and kept a session whose refresh token was already spent. Clavia sends no ID token at a refresh: nothing changes
+  against it.
+
 ## [0.3.0] - 2026-12-06
 
 Tested against Clavia 0.7.0, the oldest release it supports now, and Clavia's `edge`. DPoP proofs and tokens signed
