@@ -70,6 +70,7 @@ jobs:
             test/e2e
             deploy
             docker/php
+            docker/postgres
 
       # A certificate for *.clavia.test from a CA made on this runner and trusted nowhere else.
       - name: Install mkcert
