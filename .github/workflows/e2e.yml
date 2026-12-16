@@ -40,7 +40,7 @@ jobs:
     # The Redis the examples keep DPoP proofs and sessions in, on this runner (the stack's own is not published).
     services:
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine # Docker Hub's official image, by Google's mirror: Docker Hub rate-limits runners
         ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
